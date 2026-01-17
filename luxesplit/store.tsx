@@ -22,6 +22,7 @@ import {
   executeSettlement as executeSettlementInFirestore,
   // New imports for enhanced features
   subscribeToRoomMember,
+  subscribeToAllRoomMembers,
   subscribeToPendingJoinRequests,
   subscribeToSettlementPeriods,
   subscribeToReminders,
@@ -29,7 +30,8 @@ import {
   rejectJoinRequest as rejectJoinRequestInFirestore,
   createJoinRequest as createJoinRequestInFirestore,
   sendPaymentReminder as sendPaymentReminderInFirestore,
-  updateMemberVerificationStatus
+  updateMemberVerificationStatus,
+  transferOwnership as transferOwnershipInFirestore
 } from './services/firestore';
 import { 
   signInWithGoogle,
@@ -62,6 +64,7 @@ interface AppState {
   
   // Role-based access
   currentRoomMember: RoomMember | null;
+  allRoomMembers: RoomMember[];  // All members with their userIds for transfers
   
   // Join requests (for owner)
   pendingJoinRequests: JoinRequest[];
@@ -86,6 +89,7 @@ interface AppState {
   rejectJoinRequest: (requestId: string) => Promise<void>;
   requestToJoinRoom: (roomId: string, userName: string) => Promise<void>;
   sendReminder: (toUserId: string, toUserName: string, obligationIds: string[], totalAmount: number, message?: string) => Promise<{ success: boolean; error?: string }>;
+  transferOwnership: (newOwnerId: string) => Promise<{ success: boolean; error?: string }>;
   
   // Permission checks
   canExecuteSettlement: () => { allowed: boolean; reason?: string };
@@ -117,6 +121,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   
   // Role-based state
   const [currentRoomMember, setCurrentRoomMember] = useState<RoomMember | null>(null);
+  const [allRoomMembers, setAllRoomMembers] = useState<RoomMember[]>([]);
   const [pendingJoinRequests, setPendingJoinRequests] = useState<JoinRequest[]>([]);
   const [settlementPeriods, setSettlementPeriods] = useState<SettlementPeriod[]>([]);
   const [reminders, setReminders] = useState<PaymentReminder[]>([]);
@@ -185,6 +190,20 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     return unsubscribe;
   }, [activeRoom?.id, user?.uid]);
+  
+  // Subscribe to all room members (for ownership transfer)
+  useEffect(() => {
+    if (!activeRoom) {
+      setAllRoomMembers([]);
+      return;
+    }
+
+    const unsubscribe = subscribeToAllRoomMembers(activeRoom.id, (members) => {
+      setAllRoomMembers(members);
+    });
+
+    return unsubscribe;
+  }, [activeRoom?.id]);
   
   // Subscribe to pending join requests (for owners)
   useEffect(() => {
@@ -383,6 +402,30 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
   
+  /**
+   * Transfer room ownership to another member.
+   */
+  const transferOwnership = async (newOwnerId: string): Promise<{ success: boolean; error?: string }> => {
+    if (!activeRoom) {
+      return { success: false, error: 'No active room' };
+    }
+    
+    if (currentRoomMember?.role !== 'OWNER') {
+      return { success: false, error: 'Only the owner can transfer ownership' };
+    }
+    
+    setIsLoading(true);
+    try {
+      await transferOwnershipInFirestore(activeRoom.id, newOwnerId);
+      return { success: true };
+    } catch (error: any) {
+      console.error('Failed to transfer ownership:', error);
+      return { success: false, error: error.message || 'Failed to transfer ownership' };
+    } finally {
+      setIsLoading(false);
+    }
+  };
+  
   // ============ PERMISSION CHECK WRAPPERS ============
   
   const checkCanExecuteSettlement = () => canExecuteSettlement(user, currentRoomMember);
@@ -405,6 +448,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         settlements,
         optimizedSettlements,
         currentRoomMember,
+        allRoomMembers,
         pendingJoinRequests,
         settlementPeriods,
         reminders,
@@ -417,6 +461,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         rejectJoinRequest,
         requestToJoinRoom,
         sendReminder,
+        transferOwnership,
         canExecuteSettlement: checkCanExecuteSettlement,
         canManageJoinRequests: checkCanManageJoinRequests,
         canSendReminder: checkCanSendReminder,

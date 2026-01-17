@@ -254,8 +254,12 @@ export const LoginScreen: React.FC = () => {
           <span>Sign Out</span>
         </button>
 
-        {/* Create Room */}
-        {showCreateRoom ? (
+        {/* If user already has a room, just show their room - no create/join options */}
+        {rooms.length > 0 ? (
+          <p className="text-center text-xs text-neutral-600 pt-2">
+            Each account can only have one room. Select your room above.
+          </p>
+        ) : showCreateRoom ? (
           <div className="space-y-4 p-5 bg-[#141414] rounded-2xl border border-[#D4AF37]/30">
             <p className="text-xs text-neutral-500 uppercase tracking-widest">New Room</p>
             <input
@@ -324,10 +328,6 @@ export const LoginScreen: React.FC = () => {
             <Button className="gap-2" onClick={() => setShowCreateRoom(true)}>
               <Plus size={18} />
               <span>Create New Room</span>
-            </Button>
-            <Button variant="secondary" className="gap-2" onClick={() => setShowJoinRoom(true)}>
-              <UserPlus size={18} />
-              <span>Join Existing Room</span>
             </Button>
           </div>
         )}

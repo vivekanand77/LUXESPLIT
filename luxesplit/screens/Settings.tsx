@@ -2,6 +2,7 @@
 import React from 'react';
 import { useApp } from '../store';
 import { Heading, SubHeading } from '../components/Typography';
+import { Button } from '../components/Button';
 import { 
   Settings as SettingsIcon, 
   Users, 
@@ -12,7 +13,9 @@ import {
   ShieldCheck,
   Crown,
   Copy,
-  Check
+  Check,
+  ArrowRightLeft,
+  AlertTriangle
 } from 'lucide-react';
 import { auth } from '../firebase';
 
@@ -21,10 +24,16 @@ export const SettingsScreen: React.FC = () => {
     user, 
     activeRoom, 
     currentRoomMember,
+    allRoomMembers,
+    transferOwnership,
     setCurrentScreen
   } = useApp();
 
   const [copied, setCopied] = React.useState(false);
+  const [showTransferModal, setShowTransferModal] = React.useState(false);
+  const [selectedNewOwner, setSelectedNewOwner] = React.useState<string | null>(null);
+  const [isTransferring, setIsTransferring] = React.useState(false);
+  const [transferError, setTransferError] = React.useState<string | null>(null);
 
   const handleSignOut = async () => {
     await auth.signOut();
@@ -37,6 +46,27 @@ export const SettingsScreen: React.FC = () => {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     }
+  };
+
+  // Get other room members (not current user) for ownership transfer
+  const otherRoomMembers = allRoomMembers.filter(m => m.oduserId !== user?.uid);
+
+  const handleTransferOwnership = async () => {
+    if (!selectedNewOwner) return;
+    
+    setIsTransferring(true);
+    setTransferError(null);
+    
+    const result = await transferOwnership(selectedNewOwner);
+    
+    if (result.success) {
+      setShowTransferModal(false);
+      setSelectedNewOwner(null);
+    } else {
+      setTransferError(result.error || 'Failed to transfer ownership');
+    }
+    
+    setIsTransferring(false);
   };
 
   const isOwner = currentRoomMember?.role === 'OWNER';
@@ -143,8 +173,96 @@ export const SettingsScreen: React.FC = () => {
                 </div>
               </button>
             )}
+            
+            {/* Transfer Ownership Button - Only for owner */}
+            {isOwner && otherRoomMembers.length > 0 && (
+              <button
+                onClick={() => setShowTransferModal(true)}
+                className="w-full p-4 flex items-center justify-between hover:bg-white/5 transition-colors border-t border-white/5"
+              >
+                <div className="flex items-center gap-3">
+                  <ArrowRightLeft size={18} className="text-orange-500" />
+                  <div>
+                    <span className="text-sm text-white">Transfer Ownership</span>
+                    <p className="text-[10px] text-neutral-600 mt-0.5">
+                      Required before leaving the room
+                    </p>
+                  </div>
+                </div>
+                <ChevronRight size={16} className="text-neutral-500" />
+              </button>
+            )}
+            
+            {/* Warning for owner with no other members */}
+            {isOwner && otherRoomMembers.length === 0 && (
+              <div className="p-4 flex items-start gap-3 border-t border-white/5 bg-orange-500/5">
+                <AlertTriangle size={18} className="text-orange-500 flex-shrink-0 mt-0.5" />
+                <p className="text-xs text-orange-400">
+                  You cannot leave this room as the owner. Add other members first to transfer ownership.
+                </p>
+              </div>
+            )}
           </div>
         </section>
+      )}
+
+      {/* Transfer Ownership Modal */}
+      {showTransferModal && (
+        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-6">
+          <div className="bg-[#1a1a1a] rounded-2xl border border-white/10 max-w-md w-full p-6 space-y-6">
+            <div className="text-center space-y-2">
+              <div className="w-12 h-12 rounded-full bg-orange-500/10 flex items-center justify-center mx-auto">
+                <ArrowRightLeft size={24} className="text-orange-500" />
+              </div>
+              <h3 className="text-lg font-semibold text-white">Transfer Ownership</h3>
+              <p className="text-sm text-neutral-500">
+                Select a member to become the new room owner. You will become a regular member.
+              </p>
+            </div>
+            
+            <div className="space-y-2 max-h-48 overflow-y-auto">
+              {otherRoomMembers.map((member) => (
+                <button
+                  key={member.oduserId}
+                  onClick={() => setSelectedNewOwner(member.oduserId)}
+                  className={`w-full p-4 rounded-xl flex items-center justify-between transition-all ${
+                    selectedNewOwner === member.oduserId
+                      ? 'bg-[#D4AF37]/20 border-[#D4AF37]/50 border'
+                      : 'bg-white/5 border border-white/5 hover:border-white/20'
+                  }`}
+                >
+                  <span className="text-white font-medium">{member.name}</span>
+                  {selectedNewOwner === member.oduserId && (
+                    <Check size={18} className="text-[#D4AF37]" />
+                  )}
+                </button>
+              ))}
+            </div>
+            
+            {transferError && (
+              <div className="p-3 bg-red-500/10 rounded-lg border border-red-500/20">
+                <p className="text-xs text-red-400">{transferError}</p>
+              </div>
+            )}
+            
+            <div className="flex gap-3">
+              <Button
+                variant="secondary"
+                onClick={() => { setShowTransferModal(false); setSelectedNewOwner(null); setTransferError(null); }}
+                className="flex-1"
+              >
+                Cancel
+              </Button>
+              <Button
+                onClick={handleTransferOwnership}
+                disabled={!selectedNewOwner || isTransferring}
+                className="flex-1 bg-orange-500 hover:bg-orange-600"
+              >
+                {isTransferring ? 'Transferring...' : 'Transfer'}
+              </Button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Permissions Info */}

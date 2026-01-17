@@ -30,41 +30,61 @@ import { isAnonymousUser } from './permissions';
 
 export const createRoom = async (name: string): Promise<Room> => {
     const currentUser = auth.currentUser;
+    if (!currentUser) {
+        throw new Error('Must be authenticated to create a room');
+    }
+    
     const isAnon = isAnonymousUser(currentUser);
+    
+    // Check if user already has a room (one room per account)
+    const existingRoomsSnap = await getDocs(
+        query(collection(db, 'rooms'), where('ownerId', '==', currentUser.uid))
+    );
+    
+    if (!existingRoomsSnap.empty) {
+        throw new Error('You already have a room. Each account can only have one room.');
+    }
     
     // Create room with owner info
     const roomRef = await addDoc(collection(db, 'rooms'), {
         name,
-        memberCount: 0,
+        memberCount: 1, // Owner is automatically a member
         isActive: true,
         createdAt: Timestamp.now(),
         // Governance fields
-        ownerId: currentUser?.uid || null,
+        ownerId: currentUser.uid,
         ownerVerified: !isAnon,
         requireApproval: true,  // Default: require approval for joins
         approvalQuorum: APP_CONFIG.DEFAULT_APPROVAL_QUORUM
     });
 
-    // If user is authenticated, add them as OWNER in roomMembers
-    if (currentUser) {
-        await setDoc(doc(db, 'rooms', roomRef.id, 'roomMembers', currentUser.uid), {
-            oduserId: currentUser.uid,
-            memberId: '', // Will be set when member is added
-            name: currentUser.displayName || 'Owner',
-            role: 'OWNER' as RoomRole,
-            isVerified: !isAnon,
-            joinedAt: Timestamp.now(),
-            lastActiveAt: Timestamp.now()
-        });
-    }
+    // Add owner as a member in the members subcollection
+    const ownerName = currentUser.displayName || currentUser.email?.split('@')[0] || 'Owner';
+    const memberRef = await addDoc(collection(db, 'rooms', roomRef.id, 'members'), {
+        name: ownerName,
+        roomId: roomRef.id,
+        createdAt: Timestamp.now(),
+        userId: currentUser.uid // Link to auth user
+    });
+
+    // Add owner to roomMembers with their member ID
+    await setDoc(doc(db, 'rooms', roomRef.id, 'roomMembers', currentUser.uid), {
+        oduserId: currentUser.uid,
+        memberId: memberRef.id,
+        name: ownerName,
+        role: 'OWNER' as RoomRole,
+        isVerified: !isAnon,
+        joinedAt: Timestamp.now(),
+        lastActiveAt: Timestamp.now()
+    });
 
     return {
         id: roomRef.id,
         name,
-        memberCount: 0,
+        memberCount: 1,
         isActive: true,
         createdAt: new Date(),
-        ownerId: currentUser?.uid,
+        ownerId: currentUser.uid,
         ownerVerified: !isAnon
     };
 };
@@ -84,8 +104,15 @@ export const getRooms = async (): Promise<Room[]> => {
 };
 
 export const subscribeToRooms = (callback: (rooms: Room[]) => void) => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) {
+        callback([]);
+        return () => {};
+    }
+    
+    // Only return rooms where user is the owner (one room per account)
     return onSnapshot(
-        query(collection(db, 'rooms'), orderBy('createdAt', 'desc')),
+        query(collection(db, 'rooms'), where('ownerId', '==', currentUser.uid)),
         (snapshot) => {
             const rooms = snapshot.docs.map(doc => ({
                 id: doc.id,
@@ -158,6 +185,33 @@ export const subscribeToRoomMember = (
 };
 
 /**
+ * Subscribe to all room members (for ownership transfer, etc.)
+ */
+export const subscribeToAllRoomMembers = (
+    roomId: string,
+    callback: (members: RoomMember[]) => void
+) => {
+    return onSnapshot(
+        collection(db, 'rooms', roomId, 'roomMembers'),
+        (snapshot) => {
+            const members = snapshot.docs.map(doc => {
+                const data = doc.data();
+                return {
+                    oduserId: data.oduserId,
+                    memberId: data.memberId,
+                    name: data.name,
+                    role: data.role as RoomRole,
+                    isVerified: data.isVerified,
+                    joinedAt: data.joinedAt?.toDate(),
+                    lastActiveAt: data.lastActiveAt?.toDate()
+                };
+            });
+            callback(members);
+        }
+    );
+};
+
+/**
  * Update user's verification status after account upgrade.
  * Called when anonymous user verifies their account.
  */
@@ -194,6 +248,54 @@ export const updateMemberRole = async (
         role: newRole,
         lastActiveAt: Timestamp.now()
     });
+};
+
+/**
+ * Transfer room ownership to another member.
+ * The current owner becomes a regular MEMBER.
+ * Owner cannot leave the room without transferring ownership first.
+ */
+export const transferOwnership = async (
+    roomId: string,
+    newOwnerId: string
+): Promise<void> => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) throw new Error('User must be authenticated');
+    
+    // Verify current user is the owner
+    const currentMember = await getRoomMember(roomId, currentUser.uid);
+    if (!currentMember || currentMember.role !== 'OWNER') {
+        throw new Error('Only the owner can transfer ownership');
+    }
+    
+    // Verify new owner exists and is a member
+    const newOwnerMember = await getRoomMember(roomId, newOwnerId);
+    if (!newOwnerMember) {
+        throw new Error('New owner must be a member of the room');
+    }
+    
+    // Use batch write for atomicity
+    const batch = writeBatch(db);
+    
+    // Demote current owner to MEMBER
+    batch.update(doc(db, 'rooms', roomId, 'roomMembers', currentUser.uid), {
+        role: 'MEMBER' as RoomRole,
+        lastActiveAt: Timestamp.now()
+    });
+    
+    // Promote new owner to OWNER
+    batch.update(doc(db, 'rooms', roomId, 'roomMembers', newOwnerId), {
+        role: 'OWNER' as RoomRole,
+        lastActiveAt: Timestamp.now()
+    });
+    
+    // Update room's ownerId
+    batch.update(doc(db, 'rooms', roomId), {
+        ownerId: newOwnerId,
+        ownerVerified: newOwnerMember.isVerified
+    });
+    
+    await batch.commit();
 };
 
 // ============ JOIN REQUESTS ============
