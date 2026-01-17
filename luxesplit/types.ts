@@ -1,4 +1,126 @@
 
+// ============ ROLE & PERMISSION TYPES ============
+
+/**
+ * Room member roles for authorization.
+ * OWNER: Full control, can execute settlements, approve joins
+ * MEMBER: Verified user with standard permissions
+ * ANONYMOUS_MEMBER: Temporary user with limited permissions
+ * FROZEN: Read-only access, cannot add expenses
+ */
+export type RoomRole = 'OWNER' | 'MEMBER' | 'ANONYMOUS_MEMBER' | 'FROZEN';
+
+/**
+ * Join request status for room access control.
+ * PENDING: Awaiting approval from owner/quorum
+ * APPROVED: Can access room fully
+ * REJECTED: Access denied
+ * EXPIRED: Request timed out (default 24h)
+ */
+export type JoinRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED';
+
+/**
+ * Room member record with role and verification status.
+ * Stored in Firestore: rooms/{roomId}/roomMembers/{oduserId}
+ */
+export interface RoomMember {
+  oduserId: string;          // Firebase Auth UID
+  memberId: string;        // Reference to member document in members subcollection
+  name: string;
+  role: RoomRole;
+  isVerified: boolean;     // True if user upgraded from anonymous
+  joinedAt: Date;
+  lastActiveAt?: Date;
+}
+
+/**
+ * Join request for room access.
+ * Stored in Firestore: rooms/{roomId}/joinRequests/{requestId}
+ */
+export interface JoinRequest {
+  id: string;
+  userId: string;
+  userName: string;
+  requestedAt: Date;
+  expiresAt: Date;         // Auto-expire after 24h
+  status: JoinRequestStatus;
+  approvedBy?: string[];   // UIDs of approvers (for quorum)
+  rejectedBy?: string;     // UID of rejector
+  processedAt?: Date;
+}
+
+// ============ SETTLEMENT PERIOD TYPES ============
+
+/**
+ * Settlement period for archiving.
+ * Instead of deleting expenses, we archive them under periods.
+ * Stored in Firestore: rooms/{roomId}/periods/{periodId}
+ */
+export interface SettlementPeriod {
+  id: string;
+  roomId: string;
+  executedBy: string;      // UID of user who executed
+  executedByName: string;
+  executedAt: Date;
+  startDate: Date;         // First expense date in period
+  endDate: Date;           // Last expense date in period
+  membersSnapshot: MemberSnapshot[];  // Frozen state of members
+  obligationSummary: ObligationSummary[];  // Final obligations
+  totalVolume: number;     // Sum of all expenses
+}
+
+/**
+ * Frozen member state at settlement time.
+ */
+export interface MemberSnapshot {
+  memberId: string;
+  name: string;
+  totalPaid: number;
+  totalOwed: number;
+  netBalance: number;
+}
+
+/**
+ * Summary of obligations at settlement.
+ */
+export interface ObligationSummary {
+  debtorId: string;
+  debtorName: string;
+  creditorId: string;
+  creditorName: string;
+  totalAmount: number;
+}
+
+// ============ REMINDER TYPES ============
+
+/**
+ * Payment reminder from creditor to debtor.
+ * Stored in Firestore: rooms/{roomId}/reminders/{reminderId}
+ */
+export interface PaymentReminder {
+  id: string;
+  roomId: string;
+  fromUserId: string;      // Creditor sending reminder
+  fromUserName: string;
+  toUserId: string;        // Debtor receiving reminder
+  toUserName: string;
+  obligationIds: string[]; // Specific obligations this reminder is for
+  totalAmount: number;
+  sentAt: Date;
+  message?: string;
+}
+
+/**
+ * Cooldown tracking for rate-limiting reminders.
+ * Key: `${fromUserId}_${toUserId}` → last reminder timestamp
+ */
+export interface ReminderCooldown {
+  lastSentAt: Date;
+  cooldownMinutes: number; // Default 24 hours = 1440 minutes
+}
+
+// ============ EXTENDED OBLIGATION FOR PARTIAL SETTLEMENTS ============
+
 export interface Member {
   id: string;
   name: string;
@@ -12,6 +134,11 @@ export interface Room {
   memberCount: number;
   isActive: boolean;
   createdAt?: Date;
+  // New fields for governance
+  ownerId?: string;        // Firebase UID of owner
+  ownerVerified?: boolean; // True if owner has verified account
+  requireApproval?: boolean; // Whether joins need approval
+  approvalQuorum?: number; // Percentage needed for quorum (e.g., 60)
 }
 
 // Payment by a single member for an expense
@@ -28,6 +155,10 @@ export interface Expense {
   date: string;
   payments: Payment[];       // Multiple payers with their amounts
   beneficiaries: string[];   // Member IDs who benefit from this expense
+  // New fields for tracking
+  createdBy?: string;        // Firebase UID of creator
+  createdAt?: Date;
+  periodId?: string;         // Set when archived to a period
 }
 
 /**
@@ -38,6 +169,8 @@ export interface Expense {
  * 
  * Key Principle: Every expense creates N obligations where N = 
  * (number of beneficiaries) × (number of payers who paid for that beneficiary's share)
+ * 
+ * EXTENDED: Now supports partial settlements with originalAmount, settledAmount, remainingAmount
  */
 export interface Obligation {
   id: string;
@@ -50,8 +183,11 @@ export interface Obligation {
   creditorId: string;
   creditorName: string;
   
-  // Amount owed for this specific expense
-  amount: number;
+  // Amount tracking for partial settlements
+  amount: number;          // Remaining amount (for backward compatibility)
+  originalAmount?: number; // Original obligation amount
+  settledAmount?: number;  // Amount already settled
+  remainingAmount?: number; // Amount still owed
   
   // Link to source expense for auditability
   expenseId: string;
@@ -84,4 +220,18 @@ export interface Settlement {
   obligations: Obligation[];
 }
 
-export type Screen = 'login' | 'members' | 'add-expense' | 'dashboard' | 'settlement' | 'member-profile';
+// ============ CONFIGURATION ============
+
+/**
+ * App configuration constants.
+ * These can be overridden per-room if needed.
+ */
+export const APP_CONFIG = {
+  EXPENSE_EDIT_WINDOW_HOURS: 24,     // Anonymous users can edit expenses within this window
+  JOIN_REQUEST_EXPIRY_HOURS: 24,     // Join requests expire after this
+  REMINDER_COOLDOWN_HOURS: 24,       // Minimum time between reminders to same user
+  DEFAULT_APPROVAL_QUORUM: 60,       // Default quorum percentage for join approvals
+} as const;
+
+export type Screen = 'login' | 'members' | 'add-expense' | 'dashboard' | 'settlement' | 'member-profile' | 'settings';
+

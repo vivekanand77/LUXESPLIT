@@ -1,10 +1,12 @@
 
 import React from 'react';
 import { useApp } from '../store';
-import { Users, Plus, LayoutDashboard, Receipt, LogOut } from 'lucide-react';
+import { Users, Plus, LayoutDashboard, Receipt, LogOut, Settings } from 'lucide-react';
+import { VerificationBanner } from './VerificationBanner';
+import { JoinRequestsPanel } from './JoinRequestsPanel';
 
 export const MobileLayout: React.FC<{ children: React.ReactNode; title?: string }> = ({ children, title }) => {
-  const { currentScreen, setCurrentScreen } = useApp();
+  const { currentScreen, setCurrentScreen, isAnonymous, currentRoomMember } = useApp();
 
   const navItems = [
     { id: 'members', icon: Users, label: 'Members' },
@@ -27,13 +29,44 @@ export const MobileLayout: React.FC<{ children: React.ReactNode; title?: string 
     <div className="flex flex-col h-screen bg-[#0A0A0A] text-white overflow-hidden max-w-md mx-auto relative border-x border-white/5">
       {/* Header */}
       <header className="px-6 pt-12 pb-6 flex items-center justify-between">
-        <h1 className="text-xl font-bold tracking-tight">
-          {title || "LUXESPLIT"}
-        </h1>
-        <button onClick={() => setCurrentScreen('login')} className="p-2 bg-white/5 rounded-full border border-white/10">
-          <LogOut size={16} className="text-neutral-500" />
-        </button>
+        <div className="flex items-center gap-3">
+          <h1 className="text-xl font-bold tracking-tight">
+            {title || "LUXESPLIT"}
+          </h1>
+          {/* Role badge */}
+          {currentRoomMember && (
+            <span className={`text-[8px] px-2 py-0.5 rounded-full uppercase tracking-wider font-bold ${
+              currentRoomMember.role === 'OWNER' 
+                ? 'bg-[#D4AF37]/20 text-[#D4AF37]' 
+                : currentRoomMember.role === 'FROZEN'
+                ? 'bg-red-500/20 text-red-500'
+                : 'bg-white/10 text-neutral-400'
+            }`}>
+              {currentRoomMember.role.replace('_', ' ')}
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-2">
+          <button 
+            onClick={() => setCurrentScreen('settings')} 
+            className="p-2 bg-white/5 rounded-full border border-white/10 hover:bg-white/10 transition-colors"
+          >
+            <Settings size={16} className="text-neutral-500" />
+          </button>
+          <button 
+            onClick={() => setCurrentScreen('login')} 
+            className="p-2 bg-white/5 rounded-full border border-white/10 hover:bg-white/10 transition-colors"
+          >
+            <LogOut size={16} className="text-neutral-500" />
+          </button>
+        </div>
       </header>
+      
+      {/* Verification Banner (for anonymous users) */}
+      <VerificationBanner />
+      
+      {/* Join Requests Panel (for owners) */}
+      <JoinRequestsPanel />
 
       {/* Main content */}
       <main className="flex-1 overflow-y-auto px-6 pb-24">

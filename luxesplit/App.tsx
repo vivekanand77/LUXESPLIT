@@ -8,6 +8,7 @@ import { AddExpenseScreen } from './screens/AddExpense';
 import { DashboardScreen } from './screens/Dashboard';
 import { SettlementScreen } from './screens/Settlement';
 import { MemberProfileScreen } from './screens/MemberProfile';
+import { SettingsScreen } from './screens/Settings';
 
 const ScreenRenderer: React.FC = () => {
   const { currentScreen, activeRoom, setCurrentScreen, memberStats } = useApp();
@@ -18,6 +19,7 @@ const ScreenRenderer: React.FC = () => {
       case 'add-expense': return 'Authorization';
       case 'dashboard': return activeRoom?.name || 'Status';
       case 'settlement': return 'Financial Clearance';
+      case 'settings': return 'Settings';
       case 'member-profile': {
         const memberId = getSelectedMemberForProfile();
         const member = memberStats.find(m => m.memberId === memberId);
@@ -39,6 +41,7 @@ const ScreenRenderer: React.FC = () => {
       case 'add-expense': return <AddExpenseScreen />;
       case 'dashboard': return <DashboardScreen />;
       case 'settlement': return <SettlementScreen />;
+      case 'settings': return <SettingsScreen />;
       case 'member-profile': {
         const memberId = getSelectedMemberForProfile();
         if (!memberId) {

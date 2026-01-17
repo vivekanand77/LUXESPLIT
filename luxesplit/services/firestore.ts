@@ -7,33 +7,65 @@ import {
     getDoc,
     updateDoc,
     deleteDoc,
+    setDoc,
     query,
     where,
     orderBy,
     Timestamp,
     onSnapshot,
     increment,
-    writeBatch
+    writeBatch,
+    serverTimestamp
 } from 'firebase/firestore';
-import { db } from '../firebase';
-import { Room, Member, Expense, MemberStats, Settlement, Payment, Obligation } from '../types';
+import { db, auth } from '../firebase';
+import { 
+    Room, Member, Expense, MemberStats, Settlement, Payment, Obligation,
+    RoomMember, RoomRole, JoinRequest, JoinRequestStatus,
+    SettlementPeriod, MemberSnapshot, ObligationSummary,
+    PaymentReminder, APP_CONFIG
+} from '../types';
+import { isAnonymousUser } from './permissions';
 
 // ============ ROOMS ============
 
 export const createRoom = async (name: string): Promise<Room> => {
+    const currentUser = auth.currentUser;
+    const isAnon = isAnonymousUser(currentUser);
+    
+    // Create room with owner info
     const roomRef = await addDoc(collection(db, 'rooms'), {
         name,
         memberCount: 0,
         isActive: true,
-        createdAt: Timestamp.now()
+        createdAt: Timestamp.now(),
+        // Governance fields
+        ownerId: currentUser?.uid || null,
+        ownerVerified: !isAnon,
+        requireApproval: true,  // Default: require approval for joins
+        approvalQuorum: APP_CONFIG.DEFAULT_APPROVAL_QUORUM
     });
+
+    // If user is authenticated, add them as OWNER in roomMembers
+    if (currentUser) {
+        await setDoc(doc(db, 'rooms', roomRef.id, 'roomMembers', currentUser.uid), {
+            oduserId: currentUser.uid,
+            memberId: '', // Will be set when member is added
+            name: currentUser.displayName || 'Owner',
+            role: 'OWNER' as RoomRole,
+            isVerified: !isAnon,
+            joinedAt: Timestamp.now(),
+            lastActiveAt: Timestamp.now()
+        });
+    }
 
     return {
         id: roomRef.id,
         name,
         memberCount: 0,
         isActive: true,
-        createdAt: new Date()
+        createdAt: new Date(),
+        ownerId: currentUser?.uid,
+        ownerVerified: !isAnon
     };
 };
 
@@ -60,11 +92,222 @@ export const subscribeToRooms = (callback: (rooms: Room[]) => void) => {
                 name: doc.data().name,
                 memberCount: doc.data().memberCount || 0,
                 isActive: doc.data().isActive ?? true,
-                createdAt: doc.data().createdAt?.toDate()
+                createdAt: doc.data().createdAt?.toDate(),
+                ownerId: doc.data().ownerId,
+                ownerVerified: doc.data().ownerVerified,
+                requireApproval: doc.data().requireApproval,
+                approvalQuorum: doc.data().approvalQuorum
             }));
             callback(rooms);
         }
     );
+};
+
+// ============ ROOM MEMBERS (Role-based) ============
+
+/**
+ * Get current user's room membership.
+ * Returns null if user is not a member of the room.
+ */
+export const getRoomMember = async (roomId: string, userId: string): Promise<RoomMember | null> => {
+    const docRef = doc(db, 'rooms', roomId, 'roomMembers', userId);
+    const docSnap = await getDoc(docRef);
+    
+    if (!docSnap.exists()) return null;
+    
+    const data = docSnap.data();
+    return {
+        oduserId: data.oduserId,
+        memberId: data.memberId,
+        name: data.name,
+        role: data.role as RoomRole,
+        isVerified: data.isVerified,
+        joinedAt: data.joinedAt?.toDate(),
+        lastActiveAt: data.lastActiveAt?.toDate()
+    };
+};
+
+/**
+ * Subscribe to current user's room membership.
+ */
+export const subscribeToRoomMember = (
+    roomId: string, 
+    userId: string, 
+    callback: (member: RoomMember | null) => void
+) => {
+    return onSnapshot(
+        doc(db, 'rooms', roomId, 'roomMembers', userId),
+        (docSnap) => {
+            if (!docSnap.exists()) {
+                callback(null);
+                return;
+            }
+            
+            const data = docSnap.data();
+            callback({
+                oduserId: data.oduserId,
+                memberId: data.memberId,
+                name: data.name,
+                role: data.role as RoomRole,
+                isVerified: data.isVerified,
+                joinedAt: data.joinedAt?.toDate(),
+                lastActiveAt: data.lastActiveAt?.toDate()
+            });
+        }
+    );
+};
+
+/**
+ * Update user's verification status after account upgrade.
+ * Called when anonymous user verifies their account.
+ */
+export const updateMemberVerificationStatus = async (
+    roomId: string,
+    userId: string,
+    isVerified: boolean
+): Promise<void> => {
+    const docRef = doc(db, 'rooms', roomId, 'roomMembers', userId);
+    await updateDoc(docRef, {
+        isVerified,
+        lastActiveAt: Timestamp.now()
+    });
+    
+    // If this user is the owner, update room's ownerVerified field
+    const roomMember = await getRoomMember(roomId, userId);
+    if (roomMember?.role === 'OWNER') {
+        await updateDoc(doc(db, 'rooms', roomId), {
+            ownerVerified: isVerified
+        });
+    }
+};
+
+/**
+ * Change a member's role.
+ * Only OWNER can change roles.
+ */
+export const updateMemberRole = async (
+    roomId: string,
+    userId: string,
+    newRole: RoomRole
+): Promise<void> => {
+    await updateDoc(doc(db, 'rooms', roomId, 'roomMembers', userId), {
+        role: newRole,
+        lastActiveAt: Timestamp.now()
+    });
+};
+
+// ============ JOIN REQUESTS ============
+
+/**
+ * Create a join request for a room.
+ * Used when requireApproval is true.
+ */
+export const createJoinRequest = async (roomId: string, userName: string): Promise<JoinRequest> => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) throw new Error('User must be authenticated');
+    
+    const expiresAt = new Date();
+    expiresAt.setHours(expiresAt.getHours() + APP_CONFIG.JOIN_REQUEST_EXPIRY_HOURS);
+    
+    const requestRef = await addDoc(collection(db, 'rooms', roomId, 'joinRequests'), {
+        oduserId: currentUser.uid,
+        userName,
+        requestedAt: Timestamp.now(),
+        expiresAt: Timestamp.fromDate(expiresAt),
+        status: 'PENDING' as JoinRequestStatus,
+        approvedBy: [],
+        rejectedBy: null,
+        processedAt: null
+    });
+    
+    return {
+        id: requestRef.id,
+        oduserId: currentUser.uid,
+        userName,
+        requestedAt: new Date(),
+        expiresAt,
+        status: 'PENDING',
+        approvedBy: []
+    };
+};
+
+/**
+ * Subscribe to pending join requests for a room.
+ */
+export const subscribeToPendingJoinRequests = (
+    roomId: string,
+    callback: (requests: JoinRequest[]) => void
+) => {
+    return onSnapshot(
+        query(
+            collection(db, 'rooms', roomId, 'joinRequests'),
+            where('status', '==', 'PENDING'),
+            orderBy('requestedAt', 'desc')
+        ),
+        (snapshot) => {
+            const requests = snapshot.docs.map(doc => {
+                const data = doc.data();
+                return {
+                    id: doc.id,
+                    oduserId: data.oduserId,
+                    userName: data.userName,
+                    requestedAt: data.requestedAt?.toDate(),
+                    expiresAt: data.expiresAt?.toDate(),
+                    status: data.status as JoinRequestStatus,
+                    approvedBy: data.approvedBy || [],
+                    rejectedBy: data.rejectedBy,
+                    processedAt: data.processedAt?.toDate()
+                };
+            });
+            callback(requests);
+        }
+    );
+};
+
+/**
+ * Approve a join request.
+ * Creates room member record with ANONYMOUS_MEMBER or MEMBER role.
+ */
+export const approveJoinRequest = async (roomId: string, requestId: string): Promise<void> => {
+    const requestRef = doc(db, 'rooms', roomId, 'joinRequests', requestId);
+    const requestSnap = await getDoc(requestRef);
+    
+    if (!requestSnap.exists()) throw new Error('Join request not found');
+    
+    const requestData = requestSnap.data();
+    
+    // Update request status
+    await updateDoc(requestRef, {
+        status: 'APPROVED' as JoinRequestStatus,
+        processedAt: Timestamp.now(),
+        approvedBy: [...(requestData.approvedBy || []), auth.currentUser?.uid]
+    });
+    
+    // Determine role based on verification status
+    // (We can't know this without additional data, default to ANONYMOUS_MEMBER)
+    const role: RoomRole = 'ANONYMOUS_MEMBER';
+    
+    // Create room member record
+    await setDoc(doc(db, 'rooms', roomId, 'roomMembers', requestData.oduserId), {
+        oduserId: requestData.oduserId,
+        memberId: '',  // Will be linked when they add a member name
+        name: requestData.userName,
+        role,
+        isVerified: false,  // Will be updated if they verify
+        joinedAt: Timestamp.now(),
+        lastActiveAt: Timestamp.now()
+    });
+};
+
+/**
+ * Reject a join request.
+ */
+export const rejectJoinRequest = async (roomId: string, requestId: string): Promise<void> => {
+    await updateDoc(doc(db, 'rooms', roomId, 'joinRequests', requestId), {
+        status: 'REJECTED' as JoinRequestStatus,
+        processedAt: Timestamp.now(),
+        rejectedBy: auth.currentUser?.uid
+    });
 };
 
 // ============ MEMBERS ============
@@ -130,18 +373,23 @@ export const deleteMember = async (roomId: string, memberId: string): Promise<vo
 // ============ EXPENSES ============
 
 export const addExpense = async (expense: Omit<Expense, 'id'>): Promise<Expense> => {
+    const currentUser = auth.currentUser;
+    
     const expenseRef = await addDoc(collection(db, 'rooms', expense.roomId, 'expenses'), {
         itemName: expense.itemName,
         totalAmount: expense.totalAmount,
         date: expense.date,
         payments: expense.payments,
         beneficiaries: expense.beneficiaries,
-        createdAt: Timestamp.now()
+        createdAt: Timestamp.now(),
+        createdBy: currentUser?.uid || null  // Track who created for edit permissions
     });
 
     return {
         id: expenseRef.id,
-        ...expense
+        ...expense,
+        createdBy: currentUser?.uid,
+        createdAt: new Date()
     };
 };
 
@@ -431,17 +679,304 @@ export const calculateSettlements = (memberStats: MemberStats[]): Settlement[] =
     return settlements;
 };
 
-// ============ SETTLEMENT EXECUTION ============
+// ============ SETTLEMENT EXECUTION (with Period Archiving) ============
 
-export const executeSettlement = async (roomId: string): Promise<void> => {
-    // Archive current expenses (optional: move to archive collection)
-    // For now, we'll just delete all expenses to reset the ledger
+/**
+ * Execute settlement with proper archiving.
+ * 
+ * IMPORTANT CHANGES FROM PREVIOUS VERSION:
+ * 1. Expenses are NOT deleted, they are archived under periods
+ * 2. Creates an immutable SettlementPeriod record
+ * 3. Stores member snapshots for auditability
+ * 4. Only verified OWNER can execute (enforced by caller)
+ */
+export const executeSettlement = async (
+    roomId: string,
+    executorName?: string
+): Promise<SettlementPeriod> => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) throw new Error('User must be authenticated');
+    
+    // Get all current expenses
     const expensesSnap = await getDocs(collection(db, 'rooms', roomId, 'expenses'));
-
-    const batch = writeBatch(db);
-    expensesSnap.docs.forEach(expenseDoc => {
-        batch.delete(expenseDoc.ref);
+    const expenses: Expense[] = expensesSnap.docs.map(doc => ({
+        id: doc.id,
+        roomId,
+        itemName: doc.data().itemName,
+        totalAmount: doc.data().totalAmount,
+        date: doc.data().date,
+        payments: doc.data().payments || [],
+        beneficiaries: doc.data().beneficiaries || [],
+        createdBy: doc.data().createdBy,
+        createdAt: doc.data().createdAt?.toDate()
+    }));
+    
+    if (expenses.length === 0) {
+        throw new Error('No expenses to settle');
+    }
+    
+    // Get all members
+    const membersSnap = await getDocs(collection(db, 'rooms', roomId, 'members'));
+    const members: Member[] = membersSnap.docs.map(doc => ({
+        id: doc.id,
+        name: doc.data().name,
+        roomId,
+        createdAt: doc.data().createdAt?.toDate()
+    }));
+    
+    // Calculate final stats and obligations
+    const stats = calculateMemberStats(members, expenses);
+    const settlements = calculateSettlements(stats);
+    
+    // Create member snapshots
+    const membersSnapshot: MemberSnapshot[] = stats.map(s => ({
+        memberId: s.memberId,
+        name: s.memberName,
+        totalPaid: s.totalSpends,
+        totalOwed: s.totalExpense,
+        netBalance: s.balance
+    }));
+    
+    // Create obligation summaries
+    const obligationSummary: ObligationSummary[] = settlements.map(s => ({
+        debtorId: s.fromId,
+        debtorName: s.from,
+        creditorId: s.toId,
+        creditorName: s.to,
+        totalAmount: s.amount
+    }));
+    
+    // Calculate date range
+    const dates = expenses.map(e => new Date(e.date)).sort((a, b) => a.getTime() - b.getTime());
+    const startDate = dates[0];
+    const endDate = dates[dates.length - 1];
+    const totalVolume = expenses.reduce((sum, e) => sum + e.totalAmount, 0);
+    
+    // Create settlement period
+    const periodRef = await addDoc(collection(db, 'rooms', roomId, 'periods'), {
+        roomId,
+        executedBy: currentUser.uid,
+        executedByName: executorName || currentUser.displayName || 'Owner',
+        executedAt: Timestamp.now(),
+        startDate: Timestamp.fromDate(startDate),
+        endDate: Timestamp.fromDate(endDate),
+        membersSnapshot,
+        obligationSummary,
+        totalVolume
     });
-
+    
+    // Archive expenses under the period (copy, don't move to preserve structure)
+    const batch = writeBatch(db);
+    
+    for (const expense of expenses) {
+        // Add to period's expenses subcollection
+        const archivedExpenseRef = doc(db, 'rooms', roomId, 'periods', periodRef.id, 'expenses', expense.id);
+        batch.set(archivedExpenseRef, {
+            ...expense,
+            periodId: periodRef.id,
+            archivedAt: Timestamp.now()
+        });
+        
+        // Delete from active expenses
+        batch.delete(doc(db, 'rooms', roomId, 'expenses', expense.id));
+    }
+    
     await batch.commit();
+    
+    return {
+        id: periodRef.id,
+        roomId,
+        executedBy: currentUser.uid,
+        executedByName: executorName || currentUser.displayName || 'Owner',
+        executedAt: new Date(),
+        startDate,
+        endDate,
+        membersSnapshot,
+        obligationSummary,
+        totalVolume
+    };
+};
+
+/**
+ * Get all settlement periods for a room.
+ */
+export const getSettlementPeriods = async (roomId: string): Promise<SettlementPeriod[]> => {
+    const periodsSnap = await getDocs(
+        query(collection(db, 'rooms', roomId, 'periods'), orderBy('executedAt', 'desc'))
+    );
+    
+    return periodsSnap.docs.map(doc => {
+        const data = doc.data();
+        return {
+            id: doc.id,
+            roomId,
+            executedBy: data.executedBy,
+            executedByName: data.executedByName,
+            executedAt: data.executedAt?.toDate(),
+            startDate: data.startDate?.toDate(),
+            endDate: data.endDate?.toDate(),
+            membersSnapshot: data.membersSnapshot || [],
+            obligationSummary: data.obligationSummary || [],
+            totalVolume: data.totalVolume || 0
+        };
+    });
+};
+
+/**
+ * Subscribe to settlement periods.
+ */
+export const subscribeToSettlementPeriods = (
+    roomId: string,
+    callback: (periods: SettlementPeriod[]) => void
+) => {
+    return onSnapshot(
+        query(collection(db, 'rooms', roomId, 'periods'), orderBy('executedAt', 'desc')),
+        (snapshot) => {
+            const periods = snapshot.docs.map(doc => {
+                const data = doc.data();
+                return {
+                    id: doc.id,
+                    roomId,
+                    executedBy: data.executedBy,
+                    executedByName: data.executedByName,
+                    executedAt: data.executedAt?.toDate(),
+                    startDate: data.startDate?.toDate(),
+                    endDate: data.endDate?.toDate(),
+                    membersSnapshot: data.membersSnapshot || [],
+                    obligationSummary: data.obligationSummary || [],
+                    totalVolume: data.totalVolume || 0
+                };
+            });
+            callback(periods);
+        }
+    );
+};
+
+// ============ PAYMENT REMINDERS ============
+
+/**
+ * Send a payment reminder.
+ * Enforces cooldown period to prevent spam.
+ */
+export const sendPaymentReminder = async (
+    roomId: string,
+    toUserId: string,
+    toUserName: string,
+    obligationIds: string[],
+    totalAmount: number,
+    message?: string
+): Promise<PaymentReminder> => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) throw new Error('User must be authenticated');
+    
+    // Check cooldown
+    const cooldownKey = `${currentUser.uid}_${toUserId}`;
+    const cooldownRef = doc(db, 'rooms', roomId, 'reminderCooldowns', cooldownKey);
+    const cooldownSnap = await getDoc(cooldownRef);
+    
+    if (cooldownSnap.exists()) {
+        const lastSentAt = cooldownSnap.data().lastSentAt?.toDate();
+        const cooldownMs = APP_CONFIG.REMINDER_COOLDOWN_HOURS * 60 * 60 * 1000;
+        
+        if (lastSentAt && Date.now() - lastSentAt.getTime() < cooldownMs) {
+            const hoursRemaining = Math.ceil((cooldownMs - (Date.now() - lastSentAt.getTime())) / (1000 * 60 * 60));
+            throw new Error(`Please wait ${hoursRemaining} more hours before sending another reminder.`);
+        }
+    }
+    
+    // Create reminder
+    const reminderRef = await addDoc(collection(db, 'rooms', roomId, 'reminders'), {
+        roomId,
+        fromUserId: currentUser.uid,
+        fromUserName: currentUser.displayName || 'User',
+        toUserId,
+        toUserName,
+        obligationIds,
+        totalAmount,
+        sentAt: Timestamp.now(),
+        message: message || null
+    });
+    
+    // Update cooldown
+    await setDoc(cooldownRef, {
+        lastSentAt: Timestamp.now(),
+        cooldownMinutes: APP_CONFIG.REMINDER_COOLDOWN_HOURS * 60
+    });
+    
+    return {
+        id: reminderRef.id,
+        roomId,
+        fromUserId: currentUser.uid,
+        fromUserName: currentUser.displayName || 'User',
+        toUserId,
+        toUserName,
+        obligationIds,
+        totalAmount,
+        sentAt: new Date(),
+        message
+    };
+};
+
+/**
+ * Get reminders for a user (as recipient).
+ */
+export const getRemindersForUser = async (roomId: string, userId: string): Promise<PaymentReminder[]> => {
+    const remindersSnap = await getDocs(
+        query(
+            collection(db, 'rooms', roomId, 'reminders'),
+            where('toUserId', '==', userId),
+            orderBy('sentAt', 'desc')
+        )
+    );
+    
+    return remindersSnap.docs.map(doc => {
+        const data = doc.data();
+        return {
+            id: doc.id,
+            roomId,
+            fromUserId: data.fromUserId,
+            fromUserName: data.fromUserName,
+            toUserId: data.toUserId,
+            toUserName: data.toUserName,
+            obligationIds: data.obligationIds || [],
+            totalAmount: data.totalAmount,
+            sentAt: data.sentAt?.toDate(),
+            message: data.message
+        };
+    });
+};
+
+/**
+ * Subscribe to reminders for current user.
+ */
+export const subscribeToReminders = (
+    roomId: string,
+    userId: string,
+    callback: (reminders: PaymentReminder[]) => void
+) => {
+    return onSnapshot(
+        query(
+            collection(db, 'rooms', roomId, 'reminders'),
+            where('toUserId', '==', userId),
+            orderBy('sentAt', 'desc')
+        ),
+        (snapshot) => {
+            const reminders = snapshot.docs.map(doc => {
+                const data = doc.data();
+                return {
+                    id: doc.id,
+                    roomId,
+                    fromUserId: data.fromUserId,
+                    fromUserName: data.fromUserName,
+                    toUserId: data.toUserId,
+                    toUserName: data.toUserName,
+                    obligationIds: data.obligationIds || [],
+                    totalAmount: data.totalAmount,
+                    sentAt: data.sentAt?.toDate(),
+                    message: data.message
+                };
+            });
+            callback(reminders);
+        }
+    );
 };

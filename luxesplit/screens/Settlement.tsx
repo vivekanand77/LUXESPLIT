@@ -3,20 +3,72 @@ import React, { useState } from 'react';
 import { useApp } from '../store';
 import { Heading, SubHeading, CurrencyText } from '../components/Typography';
 import { Button } from '../components/Button';
-import { ArrowRight, Receipt, Loader2, AlertTriangle, ChevronDown, ChevronUp } from 'lucide-react';
+import { ArrowRight, Receipt, Loader2, AlertTriangle, ChevronDown, ChevronUp, Lock, Bell, Check } from 'lucide-react';
 
 export const SettlementScreen: React.FC = () => {
-  const { settlements, executeSettlement, isLoading, memberStats } = useApp();
+  const { 
+    settlements, 
+    executeSettlement, 
+    isLoading, 
+    memberStats, 
+    canExecuteSettlement,
+    canSendReminder,
+    sendReminder,
+    isAnonymous,
+    currentRoomMember,
+    user
+  } = useApp();
   const [showConfirm, setShowConfirm] = useState(false);
   const [expandedSettlement, setExpandedSettlement] = useState<number | null>(null);
+  const [reminderSent, setReminderSent] = useState<Record<string, boolean>>({});
+
+  // Get current user's member ID
+  const currentMemberId = currentRoomMember?.memberId;
+  
+  // Filter settlements to only show ones involving the current user
+  const mySettlements = settlements.filter(s => 
+    s.fromId === currentMemberId || s.toId === currentMemberId
+  );
+  
+  // Get current user's stats only
+  const myStats = memberStats.find(s => s.memberId === currentMemberId);
 
   const handleExecuteSettlement = async () => {
     await executeSettlement();
     setShowConfirm(false);
   };
 
-  // Check if there are any imbalances to settle
-  const hasImbalances = memberStats.some(s => Math.abs(s.balance) > 0.01);
+  const handleSendReminder = async (settlement: typeof settlements[0]) => {
+    if (!settlement.fromId || !settlement.toId) return;
+    
+    const key = `${settlement.fromId}-${settlement.toId}`;
+    if (reminderSent[key]) return;
+    
+    const obligationIds = settlement.obligations?.map(o => o.id) || [];
+    const result = await sendReminder(
+      settlement.fromId, 
+      settlement.from, // Using name as we have it
+      obligationIds,
+      settlement.amount
+    );
+    
+    if (result.success) {
+      setReminderSent(prev => ({ ...prev, [key]: true }));
+      // Reset after 5 seconds to allow re-sending
+      setTimeout(() => {
+        setReminderSent(prev => ({ ...prev, [key]: false }));
+      }, 5000);
+    }
+  };
+
+  // Check if there are any imbalances for the current user
+  const hasImbalances = myStats && Math.abs(myStats.balance) > 0.01;
+  
+  // Check if user can execute settlement
+  const settlementPermission = canExecuteSettlement();
+  const userCanSettle = settlementPermission.allowed;
+  const isOwner = currentRoomMember?.role === 'OWNER';
+  const isVerified = !isAnonymous;
 
   const toggleExpanded = (idx: number) => {
     setExpandedSettlement(expandedSettlement === idx ? null : idx);
@@ -35,18 +87,18 @@ export const SettlementScreen: React.FC = () => {
       </div>
 
       <section className="space-y-4">
-        <SubHeading>Transfer Instructions</SubHeading>
-        {settlements.length === 0 ? (
+        <SubHeading>Your Transfers</SubHeading>
+        {mySettlements.length === 0 ? (
           <div className="p-8 bg-[#141414] rounded-2xl border border-white/5 text-center">
             <p className="text-neutral-500">
               {hasImbalances
-                ? 'Calculating optimal settlements...'
-                : 'All balances are settled! 🎉'}
+                ? 'Calculating your settlements...'
+                : 'You\'re all settled! 🎉'}
             </p>
           </div>
         ) : (
           <div className="space-y-4">
-            {settlements.map((s, idx) => (
+            {mySettlements.map((s, idx) => (
               <div key={idx} className="bg-[#141414] rounded-2xl border border-white/5 relative overflow-hidden">
                 {/* Main settlement info */}
                 <div className="p-6">
@@ -64,8 +116,32 @@ export const SettlementScreen: React.FC = () => {
                       <p className="text-lg font-semibold text-white">{s.to}</p>
                     </div>
                   </div>
-                  <div className="mt-4 flex justify-center pt-4 border-t border-white/5">
+                  <div className="mt-4 flex items-center justify-between pt-4 border-t border-white/5">
                     <p className="text-sm">Pay <CurrencyText value={s.amount} className="font-bold text-white" /> directly</p>
+                    {/* Reminder button */}
+                    {canSendReminder().allowed && s.fromId && s.toId && (
+                      <button
+                        onClick={() => handleSendReminder(s)}
+                        disabled={reminderSent[`${s.fromId}-${s.toId}`]}
+                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                          reminderSent[`${s.fromId}-${s.toId}`]
+                            ? 'bg-green-500/20 text-green-400'
+                            : 'bg-[#D4AF37]/10 text-[#D4AF37] hover:bg-[#D4AF37]/20'
+                        }`}
+                      >
+                        {reminderSent[`${s.fromId}-${s.toId}`] ? (
+                          <>
+                            <Check size={12} />
+                            Sent
+                          </>
+                        ) : (
+                          <>
+                            <Bell size={12} />
+                            Remind
+                          </>
+                        )}
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -106,45 +182,68 @@ export const SettlementScreen: React.FC = () => {
         )}
       </section>
 
-      {/* Member Balance Summary */}
-      {memberStats.length > 0 && (
+      {/* Your Balance Summary */}
+      {myStats && (
         <section className="space-y-4">
-          <SubHeading>Balance Summary</SubHeading>
-          <div className="space-y-2">
-            {memberStats.map((stats) => (
-              <div key={stats.memberId} className="bg-[#141414] rounded-xl border border-white/5 overflow-hidden">
-                <div className="flex items-center justify-between p-4">
+          <SubHeading>Your Balance</SubHeading>
+          <div className="bg-[#141414] rounded-xl border border-white/5 overflow-hidden">
+            <div className="flex items-center justify-between p-4">
+              <div>
+                <span className="text-sm text-white">{myStats.memberName}</span>
+                <p className="text-[10px] text-neutral-600 mt-0.5">
+                  Paid ₹{myStats.totalSpends.toFixed(0)} • Your Share ₹{myStats.totalExpense.toFixed(0)}
+                </p>
+              </div>
+              <CurrencyText value={myStats.balance} className="text-lg font-bold" />
+            </div>
+            
+            {/* Show obligation details */}
+            {(myStats.owesTo.length > 0 || myStats.owedBy.length > 0) && (
+              <div className="px-4 pb-4 space-y-2 border-t border-white/5 pt-3">
+                {myStats.owesTo.length > 0 && (
                   <div>
-                    <span className="text-sm text-white">{stats.memberName}</span>
-                    <p className="text-[10px] text-neutral-600 mt-0.5">
-                      Paid ₹{stats.totalSpends.toFixed(0)} • Share ₹{stats.totalExpense.toFixed(0)}
-                    </p>
+                    <p className="text-[10px] text-neutral-500 uppercase tracking-widest mb-1">You Owe</p>
+                    {myStats.owesTo.map((o, idx) => (
+                      <p key={idx} className="text-sm text-red-400">
+                        ₹{o.amount.toFixed(0)} to {o.creditorName}
+                      </p>
+                    ))}
                   </div>
-                  <CurrencyText value={stats.balance} className="text-sm font-bold" />
-                </div>
-                
-                {/* Show obligation details */}
-                {(stats.owesTo.length > 0 || stats.owedBy.length > 0) && (
-                  <div className="px-4 pb-3 space-y-1">
-                    {stats.owesTo.length > 0 && (
-                      <p className="text-[10px] text-red-400">
-                        Owes: {stats.owesTo.map(o => `₹${o.amount} to ${o.creditorName}`).join(', ')}
+                )}
+                {myStats.owedBy.length > 0 && (
+                  <div>
+                    <p className="text-[10px] text-neutral-500 uppercase tracking-widest mb-1">Owed To You</p>
+                    {myStats.owedBy.map((o, idx) => (
+                      <p key={idx} className="text-sm text-green-400">
+                        ₹{o.amount.toFixed(0)} by {o.debtorName}
                       </p>
-                    )}
-                    {stats.owedBy.length > 0 && (
-                      <p className="text-[10px] text-green-400">
-                        Owed: {stats.owedBy.map(o => `₹${o.amount} by ${o.debtorName}`).join(', ')}
-                      </p>
-                    )}
+                    ))}
                   </div>
                 )}
               </div>
-            ))}
+            )}
           </div>
         </section>
       )}
 
       <div className="space-y-6 pt-6">
+        {/* Permission warning */}
+        {!userCanSettle && mySettlements.length > 0 && (
+          <div className="p-4 bg-yellow-500/10 rounded-xl border border-yellow-500/30 space-y-2">
+            <div className="flex items-start gap-3">
+              <Lock size={18} className="text-yellow-500 flex-shrink-0 mt-0.5" />
+              <div>
+                <p className="text-sm font-medium text-white">Settlement Restricted</p>
+                <p className="text-xs text-neutral-400 mt-1">
+                  {!isOwner && !isVerified && 'Only verified room owners can execute settlements. Verify your account and request owner access.'}
+                  {!isOwner && isVerified && 'Only room owners can execute settlements. Contact your room owner.'}
+                  {isOwner && !isVerified && 'Verify your account to unlock settlement execution.'}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+
         {showConfirm ? (
           <div className="p-6 bg-orange-500/10 rounded-xl border border-orange-500/30 space-y-4">
             <div className="flex items-start gap-3">
@@ -173,10 +272,11 @@ export const SettlementScreen: React.FC = () => {
               </p>
             </div>
             <Button
-              className={settlements.length > 0 ? 'gold-glow' : 'opacity-50 cursor-not-allowed'}
+              className={mySettlements.length > 0 && userCanSettle ? 'gold-glow' : 'opacity-50 cursor-not-allowed'}
               onClick={() => setShowConfirm(true)}
-              disabled={settlements.length === 0}
+              disabled={mySettlements.length === 0 || !userCanSettle}
             >
+              {!userCanSettle && <Lock size={14} className="mr-2" />}
               Execute Settlement
             </Button>
           </>

@@ -3,12 +3,14 @@ import React, { useState } from 'react';
 import { useApp } from '../store';
 import { Heading, SubHeading } from '../components/Typography';
 import { Button } from '../components/Button';
-import { Plus, Loader2 } from 'lucide-react';
+import { Plus, Loader2, ShieldCheck, User } from 'lucide-react';
+import { signInWithGoogle } from '../services/auth';
 
 export const LoginScreen: React.FC = () => {
   const { rooms, setCurrentScreen, setActiveRoom, user, isAuthLoading, signInAsGuest, addRoom, isLoading } = useApp();
   const [showCreateRoom, setShowCreateRoom] = useState(false);
   const [newRoomName, setNewRoomName] = useState('');
+  const [isSigningInWithGoogle, setIsSigningInWithGoogle] = useState(false);
 
   const handleSelectRoom = (room: any) => {
     setActiveRoom(room);
@@ -29,6 +31,17 @@ export const LoginScreen: React.FC = () => {
     }
   };
 
+  const handleGoogleSignIn = async () => {
+    setIsSigningInWithGoogle(true);
+    try {
+      await signInWithGoogle();
+    } catch (error) {
+      console.error('Google sign-in failed:', error);
+    } finally {
+      setIsSigningInWithGoogle(false);
+    }
+  };
+
   // Show loading while checking auth
   if (isAuthLoading) {
     return (
@@ -39,7 +52,7 @@ export const LoginScreen: React.FC = () => {
     );
   }
 
-  // If not logged in, show guest access
+  // If not logged in, show login options
   if (!user) {
     return (
       <div className="flex flex-col h-full justify-between max-w-md mx-auto">
@@ -51,17 +64,39 @@ export const LoginScreen: React.FC = () => {
           </p>
         </div>
 
-        <div className="space-y-6 mb-12">
-          <Button onClick={handleGuestAccess} disabled={isLoading}>
+        <div className="space-y-4 mb-12">
+          {/* Google Sign In - Primary */}
+          <Button onClick={handleGoogleSignIn} disabled={isLoading || isSigningInWithGoogle} className="gap-2">
+            {isSigningInWithGoogle ? (
+              <Loader2 size={20} className="animate-spin" />
+            ) : (
+              <>
+                <ShieldCheck size={18} />
+                <span>Continue with Google</span>
+              </>
+            )}
+          </Button>
+          
+          {/* Guest Access - Secondary */}
+          <Button variant="secondary" onClick={handleGuestAccess} disabled={isLoading} className="gap-2">
             {isLoading ? (
               <Loader2 size={20} className="animate-spin" />
             ) : (
-              'Enter as Guest'
+              <>
+                <User size={18} />
+                <span>Enter as Guest</span>
+              </>
             )}
           </Button>
-          <p className="text-center text-xs text-neutral-600">
-            No account required. Your data syncs across devices.
-          </p>
+          
+          <div className="space-y-2 pt-4">
+            <p className="text-center text-xs text-neutral-600">
+              <span className="text-[#D4AF37]">Google sign-in</span> unlocks full features including settlements.
+            </p>
+            <p className="text-center text-xs text-neutral-600">
+              Guests can add expenses but have limited room management.
+            </p>
+          </div>
         </div>
       </div>
     );

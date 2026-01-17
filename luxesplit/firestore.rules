@@ -1,32 +1,162 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Room rules - anyone can create, owners can read/write
+    
+    // Helper functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isVerified() {
+      // Check if user has a verified provider (not anonymous)
+      return request.auth != null && 
+             request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+    
+    function isAnonymous() {
+      return request.auth != null && 
+             request.auth.token.firebase.sign_in_provider == 'anonymous';
+    }
+    
+    function getRoomMember(roomId) {
+      return get(/databases/$(database)/documents/rooms/$(roomId)/roomMembers/$(request.auth.uid));
+    }
+    
+    function isRoomOwner(roomId) {
+      let member = getRoomMember(roomId);
+      return member != null && member.data.role == 'OWNER';
+    }
+    
+    function isRoomMember(roomId) {
+      let member = getRoomMember(roomId);
+      return member != null && member.data.role in ['OWNER', 'MEMBER', 'ANONYMOUS_MEMBER'];
+    }
+    
+    function isNotFrozen(roomId) {
+      let member = getRoomMember(roomId);
+      return member != null && member.data.role != 'FROZEN';
+    }
+    
+    // Room rules
     match /rooms/{roomId} {
       // Anyone authenticated can create a room
-      allow create: if request.auth != null;
+      allow create: if isAuthenticated();
       
-      // Anyone authenticated can read rooms (for listing)
-      allow read: if request.auth != null;
+      // Anyone authenticated can read rooms (for listing/joining)
+      allow read: if isAuthenticated();
       
-      // Anyone authenticated can update/delete rooms they can access
-      allow update, delete: if request.auth != null;
+      // Only verified owners can update room settings
+      allow update: if isAuthenticated() && isRoomOwner(roomId) && isVerified();
       
-      // Members subcollection
+      // Rooms cannot be deleted (archival only)
+      allow delete: if false;
+      
+      // Room Members subcollection
+      match /roomMembers/{memberId} {
+        // Any authenticated user can read members
+        allow read: if isAuthenticated();
+        
+        // Users can add themselves as anonymous members
+        allow create: if isAuthenticated() && memberId == request.auth.uid;
+        
+        // Only verified owners can update member roles
+        allow update: if isAuthenticated() && (
+          // Users can update their own verification status
+          (memberId == request.auth.uid && 
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isVerified', 'displayName'])) ||
+          // Owners can update roles (except their own owner role)
+          (isRoomOwner(roomId) && isVerified())
+        );
+        
+        // Members cannot be deleted
+        allow delete: if false;
+      }
+      
+      // Legacy Members subcollection (room member list)
       match /members/{memberId} {
-        allow read, write: if request.auth != null;
+        // Anyone in room can read members
+        allow read: if isAuthenticated();
+        
+        // Anyone can add members (for now - will be restricted later)
+        allow create: if isAuthenticated();
+        
+        // Members can be updated by room participants
+        allow update: if isAuthenticated();
+        
+        // Members cannot be deleted
+        allow delete: if false;
       }
       
       // Expenses subcollection  
       match /expenses/{expenseId} {
-        allow read, write: if request.auth != null;
+        // Anyone authenticated can read expenses
+        allow read: if isAuthenticated();
         
-        // Validate expense structure
-        allow create: if request.auth != null
+        // Anyone authenticated can add expenses
+        allow create: if isAuthenticated()
           && request.resource.data.keys().hasAll(['itemName', 'totalAmount', 'date', 'payments', 'beneficiaries'])
           && request.resource.data.totalAmount > 0
           && request.resource.data.payments.size() > 0
           && request.resource.data.beneficiaries.size() > 0;
+        
+        // Only the expense creator can update (within 24 hours) OR verified members anytime
+        allow update: if isAuthenticated() && (
+          // Verified users can always update
+          isVerified() ||
+          // Anonymous users can update their own expenses within 24 hours
+          (resource.data.createdBy == request.auth.uid && 
+           resource.data.createdAt.toMillis() > (request.time.toMillis() - 24 * 60 * 60 * 1000))
+        );
+        
+        // Expenses cannot be deleted (only archived via settlement)
+        allow delete: if false;
+      }
+      
+      // Settlement Periods subcollection
+      match /settlementPeriods/{periodId} {
+        // Anyone authenticated can read settlement history
+        allow read: if isAuthenticated();
+        
+        // Only verified owners can create settlement periods
+        allow create: if isAuthenticated() && isRoomOwner(roomId) && isVerified();
+        
+        // Settlement periods are immutable
+        allow update, delete: if false;
+      }
+      
+      // Join Requests subcollection
+      match /joinRequests/{requestId} {
+        // Owners can read all join requests
+        allow read: if isAuthenticated() && (
+          isRoomOwner(roomId) || 
+          resource.data.userId == request.auth.uid
+        );
+        
+        // Anyone can create a join request for themselves
+        allow create: if isAuthenticated() && 
+          request.resource.data.userId == request.auth.uid;
+        
+        // Only verified owners can approve/reject
+        allow update: if isAuthenticated() && isRoomOwner(roomId) && isVerified();
+        
+        // Join requests cannot be deleted
+        allow delete: if false;
+      }
+      
+      // Payment Reminders subcollection
+      match /reminders/{reminderId} {
+        // Users can read their own reminders (sent or received)
+        allow read: if isAuthenticated() && (
+          resource.data.fromUserId == request.auth.uid ||
+          resource.data.toUserId == request.auth.uid
+        );
+        
+        // Verified users can send reminders
+        allow create: if isAuthenticated() && isVerified() &&
+          request.resource.data.fromUserId == request.auth.uid;
+        
+        // Reminders are immutable
+        allow update, delete: if false;
       }
     }
   }
