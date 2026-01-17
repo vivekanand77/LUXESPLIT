@@ -3,30 +3,34 @@ import React, { useState } from 'react';
 import { useApp } from '../store';
 import { Heading, SubHeading, CurrencyText } from '../components/Typography';
 import { Button } from '../components/Button';
-import { ArrowRight, Receipt, Loader2, AlertTriangle, ChevronDown, ChevronUp, Lock, Bell, Check } from 'lucide-react';
+import { ArrowRight, Receipt, Loader2, AlertTriangle, ChevronDown, ChevronUp, Lock, Bell, Check, Zap, List } from 'lucide-react';
 
 export const SettlementScreen: React.FC = () => {
   const { 
     settlements, 
+    optimizedSettlements,
     executeSettlement, 
     isLoading, 
     memberStats, 
     canExecuteSettlement,
     canSendReminder,
     sendReminder,
-    isAnonymous,
     currentRoomMember,
     user
   } = useApp();
   const [showConfirm, setShowConfirm] = useState(false);
   const [expandedSettlement, setExpandedSettlement] = useState<number | null>(null);
   const [reminderSent, setReminderSent] = useState<Record<string, boolean>>({});
+  const [useOptimized, setUseOptimized] = useState(true); // Default to optimized view
 
   // Get current user's member ID
   const currentMemberId = currentRoomMember?.memberId;
   
+  // Use either optimized or full settlements based on toggle
+  const activeSettlements = useOptimized ? optimizedSettlements : settlements;
+  
   // Filter settlements to only show ones involving the current user
-  const mySettlements = settlements.filter(s => 
+  const mySettlements = activeSettlements.filter(s => 
     s.fromId === currentMemberId || s.toId === currentMemberId
   );
   
@@ -68,7 +72,6 @@ export const SettlementScreen: React.FC = () => {
   const settlementPermission = canExecuteSettlement();
   const userCanSettle = settlementPermission.allowed;
   const isOwner = currentRoomMember?.role === 'OWNER';
-  const isVerified = !isAnonymous;
 
   const toggleExpanded = (idx: number) => {
     setExpandedSettlement(expandedSettlement === idx ? null : idx);
@@ -87,7 +90,44 @@ export const SettlementScreen: React.FC = () => {
       </div>
 
       <section className="space-y-4">
-        <SubHeading>Your Transfers</SubHeading>
+        {/* Toggle between optimized and detailed view */}
+        <div className="flex items-center justify-between">
+          <SubHeading>Your Transfers</SubHeading>
+          <div className="flex items-center gap-2 bg-[#141414] rounded-lg p-1 border border-white/5">
+            <button
+              onClick={() => setUseOptimized(true)}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
+                useOptimized 
+                  ? 'bg-[#D4AF37]/20 text-[#D4AF37]' 
+                  : 'text-neutral-500 hover:text-neutral-300'
+              }`}
+            >
+              <Zap size={12} />
+              Smart
+            </button>
+            <button
+              onClick={() => setUseOptimized(false)}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
+                !useOptimized 
+                  ? 'bg-[#D4AF37]/20 text-[#D4AF37]' 
+                  : 'text-neutral-500 hover:text-neutral-300'
+              }`}
+            >
+              <List size={12} />
+              Detailed
+            </button>
+          </div>
+        </div>
+        
+        {/* Show optimization info */}
+        {useOptimized && optimizedSettlements.length < settlements.length && (
+          <div className="px-4 py-2 bg-green-500/10 rounded-lg border border-green-500/20">
+            <p className="text-xs text-green-400">
+              ⚡ Optimized from {settlements.length} to {optimizedSettlements.length} transactions
+            </p>
+          </div>
+        )}
+        
         {mySettlements.length === 0 ? (
           <div className="p-8 bg-[#141414] rounded-2xl border border-white/5 text-center">
             <p className="text-neutral-500">
@@ -235,9 +275,9 @@ export const SettlementScreen: React.FC = () => {
               <div>
                 <p className="text-sm font-medium text-white">Settlement Restricted</p>
                 <p className="text-xs text-neutral-400 mt-1">
-                  {!isOwner && !isVerified && 'Only verified room owners can execute settlements. Verify your account and request owner access.'}
-                  {!isOwner && isVerified && 'Only room owners can execute settlements. Contact your room owner.'}
-                  {isOwner && !isVerified && 'Verify your account to unlock settlement execution.'}
+                  {!isOwner 
+                    ? 'Only room owners can execute settlements. Contact your room owner.'
+                    : settlementPermission.reason || 'You do not have permission to execute settlements.'}
                 </p>
               </div>
             </div>

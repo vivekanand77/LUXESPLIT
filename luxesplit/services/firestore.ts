@@ -679,6 +679,103 @@ export const calculateSettlements = (memberStats: MemberStats[]): Settlement[] =
     return settlements;
 };
 
+/**
+ * Greedy Settlement Optimization
+ * 
+ * This algorithm minimizes the number of transactions needed to settle all debts.
+ * Instead of making individual payments for each obligation, it calculates net balances
+ * and uses a greedy approach to match debtors with creditors efficiently.
+ * 
+ * Algorithm:
+ * 1. Calculate net balance for each member (positive = owed money, negative = owes money)
+ * 2. Sort debtors (negative balance) and creditors (positive balance) by amount
+ * 3. Greedily match largest debtor with largest creditor
+ * 4. Continue until all balances are settled
+ * 
+ * Example:
+ * - Alice owes Bob ₹500, Bob owes Charlie ₹500, Charlie owes Alice ₹500
+ * - Net balances: All zero → No transactions needed!
+ * 
+ * - Alice owes Bob ₹1000, Charlie owes Bob ₹500
+ * - Net: Alice=-1000, Bob=+1500, Charlie=-500
+ * - Optimized: Alice→Bob ₹1000, Charlie→Bob ₹500 (2 transactions instead of 2)
+ */
+export const calculateOptimizedSettlements = (memberStats: MemberStats[]): Settlement[] => {
+    // Calculate net balance for each member
+    interface NetBalance {
+        memberId: string;
+        memberName: string;
+        balance: number; // positive = owed money, negative = owes money
+    }
+    
+    const balances: NetBalance[] = memberStats.map(stats => ({
+        memberId: stats.memberId,
+        memberName: stats.memberName,
+        balance: stats.balance // Already calculated as (owedBy - owesTo)
+    }));
+    
+    // Separate into debtors (negative balance) and creditors (positive balance)
+    let debtors = balances
+        .filter(b => b.balance < -0.01)
+        .map(b => ({ ...b, balance: Math.abs(b.balance) })) // Make positive for easier math
+        .sort((a, b) => b.balance - a.balance); // Sort by amount descending
+    
+    let creditors = balances
+        .filter(b => b.balance > 0.01)
+        .sort((a, b) => b.balance - a.balance); // Sort by amount descending
+    
+    const optimizedSettlements: Settlement[] = [];
+    
+    // Collect all obligations for reference (used for traceability)
+    const allObligations: Obligation[] = [];
+    for (const stats of memberStats) {
+        allObligations.push(...stats.owesTo);
+    }
+    
+    // Greedy matching: match largest debtor with largest creditor
+    while (debtors.length > 0 && creditors.length > 0) {
+        const debtor = debtors[0];
+        const creditor = creditors[0];
+        
+        // The settlement amount is the minimum of what debtor owes and what creditor is owed
+        const settlementAmount = Math.min(debtor.balance, creditor.balance);
+        
+        if (settlementAmount > 0.01) {
+            // Find relevant obligations for traceability
+            const relevantObligations = allObligations.filter(o => 
+                o.debtorId === debtor.memberId || o.creditorId === creditor.memberId
+            );
+            
+            optimizedSettlements.push({
+                from: debtor.memberName,
+                fromId: debtor.memberId,
+                to: creditor.memberName,
+                toId: creditor.memberId,
+                amount: Math.round(settlementAmount * 100) / 100,
+                obligations: relevantObligations,
+                isOptimized: true // Flag to indicate this is from optimization
+            });
+        }
+        
+        // Update balances
+        debtor.balance -= settlementAmount;
+        creditor.balance -= settlementAmount;
+        
+        // Remove settled parties
+        if (debtor.balance < 0.01) {
+            debtors.shift();
+        }
+        if (creditor.balance < 0.01) {
+            creditors.shift();
+        }
+    }
+    
+    // Sort by amount descending
+    optimizedSettlements.sort((a, b) => b.amount - a.amount);
+    
+    return optimizedSettlements;
+};
+
 // ============ SETTLEMENT EXECUTION (with Period Archiving) ============
 
 /**

@@ -218,6 +218,8 @@ export interface Settlement {
   amount: number;
   // Detailed breakdown of which expenses contribute to this settlement
   obligations: Obligation[];
+  // Flag to indicate if this settlement is from greedy optimization
+  isOptimized?: boolean;
 }
 
 // ============ CONFIGURATION ============

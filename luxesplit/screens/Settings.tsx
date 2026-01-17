@@ -1,45 +1,45 @@
 
-import React, { useState } from 'react';
+import React from 'react';
 import { useApp } from '../store';
 import { Heading, SubHeading } from '../components/Typography';
-import { Button } from '../components/Button';
 import { 
   Settings as SettingsIcon, 
-  Shield, 
   Users, 
   Clock, 
   Bell, 
   ChevronRight,
   LogOut,
   ShieldCheck,
-  User,
-  Crown
+  Crown,
+  Copy,
+  Check
 } from 'lucide-react';
+import { auth } from '../firebase';
 
 export const SettingsScreen: React.FC = () => {
   const { 
     user, 
     activeRoom, 
-    isAnonymous, 
     currentRoomMember,
-    upgradeAccount,
     setCurrentScreen
   } = useApp();
 
-  const [showUpgradeModal, setShowUpgradeModal] = useState(false);
-  const [isUpgrading, setIsUpgrading] = useState(false);
+  const [copied, setCopied] = React.useState(false);
 
-  const handleUpgradeToGoogle = async () => {
-    setIsUpgrading(true);
-    try {
-      await upgradeAccount('google');
-      setShowUpgradeModal(false);
-    } catch (error) {
-      console.error('Upgrade failed:', error);
-    } finally {
-      setIsUpgrading(false);
+  const handleSignOut = async () => {
+    await auth.signOut();
+    setCurrentScreen('login');
+  };
+
+  const handleCopyRoomId = () => {
+    if (activeRoom?.id) {
+      navigator.clipboard.writeText(activeRoom.id);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
     }
   };
+
+  const isOwner = currentRoomMember?.role === 'OWNER';
 
   return (
     <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500 pb-12">
@@ -61,26 +61,16 @@ export const SettingsScreen: React.FC = () => {
         <div className="bg-[#141414] rounded-2xl border border-white/5 overflow-hidden">
           {/* Account Info */}
           <div className="p-5 flex items-center gap-4 border-b border-white/5">
-            <div className={`w-12 h-12 rounded-full flex items-center justify-center ${
-              isAnonymous ? 'bg-neutral-800' : 'bg-[#D4AF37]/10'
-            }`}>
-              {isAnonymous ? (
-                <User size={24} className="text-neutral-500" />
-              ) : (
-                <ShieldCheck size={24} className="text-[#D4AF37]" />
-              )}
+            <div className="w-12 h-12 rounded-full flex items-center justify-center bg-[#D4AF37]/10">
+              <ShieldCheck size={24} className="text-[#D4AF37]" />
             </div>
             <div className="flex-1">
               <p className="text-white font-medium">
-                {user?.displayName || user?.email || 'Guest User'}
+                {user?.displayName || user?.email || 'User'}
               </p>
               <div className="flex items-center gap-2 mt-0.5">
-                <span className={`text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wider font-bold ${
-                  isAnonymous 
-                    ? 'bg-yellow-500/20 text-yellow-500' 
-                    : 'bg-green-500/20 text-green-500'
-                }`}>
-                  {isAnonymous ? 'Guest' : 'Verified'}
+                <span className="text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wider font-bold bg-green-500/20 text-green-500">
+                  Verified
                 </span>
                 {currentRoomMember && (
                   <span className={`text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wider font-bold ${
@@ -95,23 +85,9 @@ export const SettingsScreen: React.FC = () => {
             </div>
           </div>
           
-          {/* Upgrade Option (for anonymous users) */}
-          {isAnonymous && (
-            <button
-              onClick={() => setShowUpgradeModal(true)}
-              className="w-full p-4 flex items-center justify-between hover:bg-white/5 transition-colors border-b border-white/5"
-            >
-              <div className="flex items-center gap-3">
-                <Shield size={18} className="text-[#D4AF37]" />
-                <span className="text-sm text-white">Verify Account</span>
-              </div>
-              <ChevronRight size={16} className="text-neutral-500" />
-            </button>
-          )}
-          
           {/* Sign Out */}
           <button
-            onClick={() => setCurrentScreen('login')}
+            onClick={handleSignOut}
             className="w-full p-4 flex items-center justify-between hover:bg-white/5 transition-colors"
           >
             <div className="flex items-center gap-3">
@@ -137,11 +113,35 @@ export const SettingsScreen: React.FC = () => {
             </div>
             
             {/* Room Owner Info */}
-            {currentRoomMember?.role === 'OWNER' && (
+            {isOwner && (
               <div className="p-4 flex items-center gap-3 border-b border-white/5 bg-[#D4AF37]/5">
                 <Crown size={18} className="text-[#D4AF37]" />
                 <span className="text-sm text-[#D4AF37]">You own this room</span>
               </div>
+            )}
+            
+            {/* Room ID for sharing */}
+            {isOwner && (
+              <button
+                onClick={handleCopyRoomId}
+                className="w-full p-4 flex items-center justify-between hover:bg-white/5 transition-colors"
+              >
+                <div className="flex items-center gap-3">
+                  {copied ? (
+                    <Check size={18} className="text-green-500" />
+                  ) : (
+                    <Copy size={18} className="text-neutral-500" />
+                  )}
+                  <div>
+                    <span className="text-sm text-white">
+                      {copied ? 'Copied!' : 'Copy Room ID'}
+                    </span>
+                    <p className="text-[10px] text-neutral-600 font-mono mt-0.5">
+                      {activeRoom.id}
+                    </p>
+                  </div>
+                </div>
+              </button>
             )}
           </div>
         </section>
@@ -149,7 +149,7 @@ export const SettingsScreen: React.FC = () => {
 
       {/* Permissions Info */}
       <section className="space-y-4">
-        <SubHeading>Permissions</SubHeading>
+        <SubHeading>Your Permissions</SubHeading>
         
         <div className="bg-[#141414] rounded-2xl border border-white/5 p-5 space-y-4">
           <div className="flex items-start gap-3">
@@ -158,9 +158,7 @@ export const SettingsScreen: React.FC = () => {
             </div>
             <div>
               <p className="text-sm text-white font-medium">Add Expenses</p>
-              <p className="text-xs text-neutral-500 mt-0.5">
-                {isAnonymous ? 'Limited to 24h edit window' : 'Full access'}
-              </p>
+              <p className="text-xs text-neutral-500 mt-0.5">Full access</p>
             </div>
           </div>
           
@@ -171,9 +169,7 @@ export const SettingsScreen: React.FC = () => {
             <div>
               <p className="text-sm text-white font-medium">Execute Settlements</p>
               <p className="text-xs text-neutral-500 mt-0.5">
-                {currentRoomMember?.role === 'OWNER' && !isAnonymous 
-                  ? 'You can execute settlements' 
-                  : 'Requires verified owner access'}
+                {isOwner ? 'You can execute settlements' : 'Owner only'}
               </p>
             </div>
           </div>
@@ -184,49 +180,11 @@ export const SettingsScreen: React.FC = () => {
             </div>
             <div>
               <p className="text-sm text-white font-medium">Send Reminders</p>
-              <p className="text-xs text-neutral-500 mt-0.5">
-                {!isAnonymous ? 'You can send payment reminders' : 'Requires verified account'}
-              </p>
+              <p className="text-xs text-neutral-500 mt-0.5">You can send payment reminders</p>
             </div>
           </div>
         </div>
       </section>
-
-      {/* Upgrade Modal */}
-      {showUpgradeModal && (
-        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-6">
-          <div className="bg-[#141414] rounded-2xl border border-white/10 p-6 max-w-sm w-full space-y-6">
-            <div className="text-center">
-              <div className="w-16 h-16 rounded-full bg-[#D4AF37]/10 flex items-center justify-center mx-auto mb-4">
-                <Shield size={32} className="text-[#D4AF37]" />
-              </div>
-              <h3 className="text-lg font-bold text-white">Verify Your Account</h3>
-              <p className="text-sm text-neutral-400 mt-2">
-                Unlock full features including settlements and reminders.
-              </p>
-            </div>
-            
-            <div className="space-y-3">
-              <Button 
-                onClick={handleUpgradeToGoogle} 
-                disabled={isUpgrading}
-                className="w-full gap-2"
-              >
-                <ShieldCheck size={18} />
-                Continue with Google
-              </Button>
-              
-              <Button 
-                variant="secondary" 
-                onClick={() => setShowUpgradeModal(false)}
-                className="w-full"
-              >
-                Maybe Later
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

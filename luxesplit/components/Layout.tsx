@@ -2,11 +2,10 @@
 import React from 'react';
 import { useApp } from '../store';
 import { Users, Plus, LayoutDashboard, Receipt, LogOut, Settings } from 'lucide-react';
-import { VerificationBanner } from './VerificationBanner';
 import { JoinRequestsPanel } from './JoinRequestsPanel';
 
 export const MobileLayout: React.FC<{ children: React.ReactNode; title?: string }> = ({ children, title }) => {
-  const { currentScreen, setCurrentScreen, isAnonymous, currentRoomMember } = useApp();
+  const { currentScreen, setCurrentScreen, currentRoomMember } = useApp();
 
   const navItems = [
     { id: 'members', icon: Users, label: 'Members' },
@@ -61,9 +60,6 @@ export const MobileLayout: React.FC<{ children: React.ReactNode; title?: string 
           </button>
         </div>
       </header>
-      
-      {/* Verification Banner (for anonymous users) */}
-      <VerificationBanner />
       
       {/* Join Requests Panel (for owners) */}
       <JoinRequestsPanel />

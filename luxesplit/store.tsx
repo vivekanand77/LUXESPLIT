@@ -8,7 +8,7 @@ export const setSelectedMemberForProfile = (id: string | null) => { selectedMemb
 export const getSelectedMemberForProfile = () => selectedMemberIdForProfile;
 
 import { auth } from './firebase';
-import { signInAnonymously, onAuthStateChanged, User } from 'firebase/auth';
+import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   subscribeToRooms,
   subscribeToMembers,
@@ -18,6 +18,7 @@ import {
   addExpense as addExpenseToFirestore,
   calculateMemberStats,
   calculateSettlements,
+  calculateOptimizedSettlements,
   executeSettlement as executeSettlementInFirestore,
   // New imports for enhanced features
   subscribeToRoomMember,
@@ -31,13 +32,10 @@ import {
   updateMemberVerificationStatus
 } from './services/firestore';
 import { 
-  upgradeToGoogle, 
-  upgradeToEmail, 
   signInWithGoogle,
   getUserDisplayName 
 } from './services/auth';
 import { 
-  isAnonymousUser, 
   canExecuteSettlement, 
   canManageJoinRequests,
   canSendReminder 
@@ -47,7 +45,6 @@ interface AppState {
   // Auth
   user: User | null;
   isAuthLoading: boolean;
-  isAnonymous: boolean;
 
   // Navigation
   currentScreen: Screen;
@@ -61,6 +58,7 @@ interface AppState {
   rooms: Room[];
   memberStats: MemberStats[];
   settlements: Settlement[];
+  optimizedSettlements: Settlement[];
   
   // Role-based access
   currentRoomMember: RoomMember | null;
@@ -82,10 +80,8 @@ interface AppState {
   addExpense: (expense: Omit<Expense, 'id'>) => Promise<void>;
   addRoom: (name: string) => Promise<void>;
   executeSettlement: () => Promise<{ success: boolean; error?: string }>;
-  signInAsGuest: () => Promise<void>;
   
-  // New actions
-  upgradeAccount: (method: 'google' | 'email', email?: string, password?: string) => Promise<{ success: boolean; error?: string }>;
+  // Room management
   approveJoinRequest: (requestId: string) => Promise<void>;
   rejectJoinRequest: (requestId: string) => Promise<void>;
   requestToJoinRoom: (roomId: string, userName: string) => Promise<void>;
@@ -117,15 +113,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   // Computed values
   const [memberStats, setMemberStats] = useState<MemberStats[]>([]);
   const [settlements, setSettlements] = useState<Settlement[]>([]);
+  const [optimizedSettlements, setOptimizedSettlements] = useState<Settlement[]>([]);
   
   // Role-based state
   const [currentRoomMember, setCurrentRoomMember] = useState<RoomMember | null>(null);
   const [pendingJoinRequests, setPendingJoinRequests] = useState<JoinRequest[]>([]);
   const [settlementPeriods, setSettlementPeriods] = useState<SettlementPeriod[]>([]);
   const [reminders, setReminders] = useState<PaymentReminder[]>([]);
-
-  // Derived state
-  const isAnonymous = isAnonymousUser(user);
 
   // Listen to auth state
   useEffect(() => {
@@ -240,65 +234,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       const stats = calculateMemberStats(members, expenses);
       setMemberStats(stats);
       setSettlements(calculateSettlements(stats));
+      setOptimizedSettlements(calculateOptimizedSettlements(stats));
     } else {
       setMemberStats([]);
       setSettlements([]);
+      setOptimizedSettlements([]);
     }
   }, [members, expenses]);
 
   // ============ ACTIONS ============
-  
-  const signInAsGuest = async () => {
-    setIsLoading(true);
-    try {
-      await signInAnonymously(auth);
-    } catch (error) {
-      console.error('Failed to sign in as guest:', error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
-  
-  /**
-   * Upgrade anonymous account to verified (Google or Email).
-   * Preserves Firebase UID so all data remains intact.
-   */
-  const upgradeAccount = async (
-    method: 'google' | 'email',
-    email?: string,
-    password?: string
-  ): Promise<{ success: boolean; error?: string }> => {
-    if (!user) {
-      return { success: false, error: 'No user logged in' };
-    }
-    
-    if (!user.isAnonymous) {
-      return { success: false, error: 'Account is already verified' };
-    }
-    
-    setIsLoading(true);
-    try {
-      if (method === 'google') {
-        await upgradeToGoogle(user);
-      } else if (method === 'email' && email && password) {
-        await upgradeToEmail(user, email, password);
-      } else {
-        return { success: false, error: 'Invalid upgrade method or missing credentials' };
-      }
-      
-      // Update verification status in all rooms user is a member of
-      if (activeRoom) {
-        await updateMemberVerificationStatus(activeRoom.id, user.uid, true);
-      }
-      
-      return { success: true };
-    } catch (error: any) {
-      console.error('Failed to upgrade account:', error);
-      return { success: false, error: error.message || 'Failed to upgrade account' };
-    } finally {
-      setIsLoading(false);
-    }
-  };
 
   const addMember = async (name: string) => {
     if (!activeRoom) return;
@@ -450,7 +394,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       value={{
         user,
         isAuthLoading,
-        isAnonymous,
         currentScreen,
         setCurrentScreen,
         activeRoom,
@@ -460,6 +403,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         rooms,
         memberStats,
         settlements,
+        optimizedSettlements,
         currentRoomMember,
         pendingJoinRequests,
         settlementPeriods,
@@ -469,8 +413,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         addExpense,
         addRoom,
         executeSettlement,
-        signInAsGuest,
-        upgradeAccount,
         approveJoinRequest,
         rejectJoinRequest,
         requestToJoinRoom,
