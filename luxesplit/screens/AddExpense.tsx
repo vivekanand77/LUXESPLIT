@@ -1,0 +1,287 @@
+
+import React, { useState } from 'react';
+import { useApp } from '../store';
+import { SubHeading } from '../components/Typography';
+import { Button } from '../components/Button';
+import { Check, Sparkles, Loader2, Plus, Minus, AlertCircle } from 'lucide-react';
+import { GoogleGenAI, Type } from "@google/genai";
+import { Payment } from '../types';
+
+export const AddExpenseScreen: React.FC = () => {
+  const { members, setCurrentScreen, addExpense, activeRoom, isLoading } = useApp();
+  const [amount, setAmount] = useState<string>('');
+  const [description, setDescription] = useState('');
+  const [payments, setPayments] = useState<Payment[]>([]);
+  const [beneficiaries, setBeneficiaries] = useState<string[]>(members.map(m => m.id));
+  const [isSmartMode, setIsSmartMode] = useState(false);
+  const [smartInput, setSmartInput] = useState('');
+  const [isProcessing, setIsProcessing] = useState(false);
+
+  const targetAmount = parseFloat(amount) || 0;
+  const totalPaid = payments.reduce((sum, p) => sum + p.amount, 0);
+  const isBalanced = Math.abs(totalPaid - targetAmount) < 0.01;
+  const isValid = targetAmount > 0 && description.length > 0 && beneficiaries.length > 0 && payments.length > 0 && isBalanced;
+
+  const toggleBeneficiary = (id: string) => {
+    setBeneficiaries(prev =>
+      prev.includes(id) ? prev.filter(b => b !== id) : [...prev, id]
+    );
+  };
+
+  const addPayer = (memberId: string) => {
+    if (payments.find(p => p.memberId === memberId)) return;
+    setPayments([...payments, { memberId, amount: 0 }]);
+  };
+
+  const removePayer = (memberId: string) => {
+    setPayments(payments.filter(p => p.memberId !== memberId));
+  };
+
+  const updatePayerAmount = (memberId: string, value: string) => {
+    const numValue = parseFloat(value) || 0;
+    setPayments(payments.map(p =>
+      p.memberId === memberId ? { ...p, amount: numValue } : p
+    ));
+  };
+
+  const handleSmartEntry = async () => {
+    if (!smartInput) return;
+    setIsProcessing(true);
+    try {
+      const ai = new GoogleGenAI({ apiKey: import.meta.env.VITE_GEMINI_API_KEY });
+      const response = await ai.models.generateContent({
+        model: "gemini-2.0-flash",
+        contents: `Analyze this expense: "${smartInput}". Members are: ${members.map(m => m.name).join(', ')}.`,
+        config: {
+          responseMimeType: "application/json",
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              amount: { type: Type.NUMBER },
+              description: { type: Type.STRING },
+              payers: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    name: { type: Type.STRING },
+                    amount: { type: Type.NUMBER }
+                  }
+                }
+              },
+              beneficiaryNames: { type: Type.ARRAY, items: { type: Type.STRING } }
+            },
+            required: ["amount", "description", "payers", "beneficiaryNames"]
+          }
+        }
+      });
+
+      const data = JSON.parse(response.text || '{}');
+      if (data.amount) setAmount(data.amount.toString());
+      if (data.description) setDescription(data.description);
+
+      // Map payers
+      if (data.payers && Array.isArray(data.payers)) {
+        const mappedPayments: Payment[] = [];
+        for (const payer of data.payers) {
+          const foundMember = members.find(m => m.name.toLowerCase() === payer.name?.toLowerCase());
+          if (foundMember) {
+            mappedPayments.push({ memberId: foundMember.id, amount: payer.amount || 0 });
+          }
+        }
+        if (mappedPayments.length > 0) setPayments(mappedPayments);
+      }
+
+      // Map beneficiaries
+      const foundBeneficiaries = members
+        .filter(m => data.beneficiaryNames?.some((bn: string) => bn.toLowerCase() === m.name.toLowerCase()))
+        .map(m => m.id);
+
+      if (foundBeneficiaries.length > 0) {
+        setBeneficiaries(foundBeneficiaries);
+      } else if (data.beneficiaryNames?.includes("everyone")) {
+        setBeneficiaries(members.map(m => m.id));
+      }
+
+      setIsSmartMode(false);
+    } catch (error) {
+      console.error("Smart Entry failed", error);
+    } finally {
+      setIsProcessing(false);
+    }
+  };
+
+  const handleSubmit = async () => {
+    if (!isValid || !activeRoom) return;
+    await addExpense({
+      roomId: activeRoom.id,
+      itemName: description,
+      totalAmount: targetAmount,
+      date: new Date().toISOString(),
+      payments,
+      beneficiaries
+    });
+    setCurrentScreen('dashboard');
+  };
+
+  const getMemberName = (id: string) => members.find(m => m.id === id)?.name || 'Unknown';
+
+  return (
+    <div className="space-y-10 animate-in fade-in slide-in-from-bottom-4 duration-700 pb-12">
+      <div className="flex items-center justify-between">
+        <SubHeading>Transaction Entry</SubHeading>
+        <button
+          onClick={() => setIsSmartMode(!isSmartMode)}
+          className={`flex items-center gap-2 px-3 py-1.5 rounded-full border transition-all ${isSmartMode ? 'bg-[#D4AF37] border-[#D4AF37] text-black font-bold' : 'border-white/10 text-neutral-500'}`}
+        >
+          <Sparkles size={14} />
+          <span className="text-[10px] uppercase tracking-wider">Smart Entry</span>
+        </button>
+      </div>
+
+      {isSmartMode ? (
+        <div className="space-y-4 bg-[#141414] p-6 rounded-2xl border border-[#D4AF37]/30 gold-glow animate-in zoom-in-95 duration-300">
+          <textarea
+            className="w-full bg-transparent border-none text-white text-lg font-medium focus:ring-0 placeholder:text-neutral-700 p-0 resize-none h-24"
+            placeholder="e.g. Alex paid 4500 for rent, split between Alex, Sam and Jordan..."
+            value={smartInput}
+            onChange={(e) => setSmartInput(e.target.value)}
+            autoFocus
+          />
+          <Button onClick={handleSmartEntry} disabled={isProcessing || !smartInput}>
+            {isProcessing ? <Loader2 size={20} className="animate-spin" /> : "Analyze & Populate"}
+          </Button>
+        </div>
+      ) : (
+        <>
+          <section className="space-y-6 bg-[#141414] p-6 rounded-2xl border border-white/5">
+            <div className="space-y-1">
+              <label className="text-[10px] text-neutral-500 uppercase tracking-widest font-semibold">Purpose</label>
+              <input
+                type="text"
+                placeholder="Monthly Provisioning"
+                className="w-full bg-transparent border-none text-white text-xl font-medium focus:ring-0 placeholder:text-neutral-700 p-0"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+              />
+            </div>
+            <div className="h-[0.5px] bg-white/10"></div>
+            <div className="space-y-1">
+              <label className="text-[10px] text-neutral-500 uppercase tracking-widest font-semibold">Total Amount</label>
+              <div className="flex items-center gap-2">
+                <span className="text-3xl font-bold text-[#D4AF37]">₹</span>
+                <input
+                  type="number"
+                  placeholder="0"
+                  className="w-full bg-transparent border-none text-white text-4xl font-bold focus:ring-0 placeholder:text-neutral-800 p-0"
+                  value={amount}
+                  onChange={(e) => setAmount(e.target.value)}
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Payers Section - Multiple Payers Support */}
+          <section className="space-y-4">
+            <div className="flex items-center justify-between">
+              <SubHeading>Who Paid?</SubHeading>
+              {targetAmount > 0 && (
+                <span className={`text-xs font-semibold ${isBalanced ? 'text-green-500' : 'text-orange-500'}`}>
+                  ₹{totalPaid.toFixed(0)} / ₹{targetAmount.toFixed(0)}
+                </span>
+              )}
+            </div>
+
+            {/* Select payer buttons */}
+            <div className="flex flex-wrap gap-2">
+              {members.map(member => {
+                const isPayer = payments.find(p => p.memberId === member.id);
+                return (
+                  <button
+                    key={member.id}
+                    onClick={() => isPayer ? removePayer(member.id) : addPayer(member.id)}
+                    className={`px-4 py-2 rounded-full border text-xs font-semibold transition-all ${isPayer
+                        ? 'border-[#D4AF37] text-[#D4AF37] bg-[#D4AF37]/5'
+                        : 'border-white/5 bg-[#141414] text-neutral-500'
+                      }`}
+                  >
+                    {isPayer ? <Minus size={12} className="inline mr-1" /> : <Plus size={12} className="inline mr-1" />}
+                    {member.name}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Payment amount inputs */}
+            {payments.length > 0 && (
+              <div className="space-y-3">
+                {payments.map(payment => (
+                  <div key={payment.memberId} className="flex items-center gap-3 bg-[#141414] p-4 rounded-xl border border-white/5">
+                    <div className="flex-1">
+                      <span className="text-sm text-white font-medium">{getMemberName(payment.memberId)}</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[#D4AF37]">₹</span>
+                      <input
+                        type="number"
+                        className="w-24 bg-neutral-900 border border-white/10 rounded-lg px-3 py-2 text-white text-right focus:border-[#D4AF37]/50 focus:outline-none"
+                        value={payment.amount || ''}
+                        onChange={(e) => updatePayerAmount(payment.memberId, e.target.value)}
+                        placeholder="0"
+                      />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Validation warning */}
+            {targetAmount > 0 && payments.length > 0 && !isBalanced && (
+              <div className="flex items-center gap-2 text-orange-500 text-xs bg-orange-500/10 p-3 rounded-lg">
+                <AlertCircle size={14} />
+                <span>Payment total must equal ₹{targetAmount.toFixed(0)} (currently ₹{totalPaid.toFixed(0)})</span>
+              </div>
+            )}
+          </section>
+
+          <section className="space-y-4">
+            <SubHeading>Beneficiaries</SubHeading>
+            <div className="grid grid-cols-2 gap-3">
+              {members.map(member => (
+                <button
+                  key={member.id}
+                  onClick={() => toggleBeneficiary(member.id)}
+                  className={`p-4 rounded-xl border flex items-center gap-3 transition-all ${beneficiaries.includes(member.id)
+                      ? 'border-[#D4AF37]/40 bg-[#D4AF37]/5'
+                      : 'border-white/5 bg-[#141414]'
+                    }`}
+                >
+                  <div className={`w-5 h-5 rounded flex items-center justify-center transition-colors ${beneficiaries.includes(member.id) ? 'bg-[#D4AF37]' : 'bg-neutral-800 border border-white/5'
+                    }`}>
+                    {beneficiaries.includes(member.id) && <Check size={12} className="text-black" />}
+                  </div>
+                  <span className={`text-sm font-medium ${beneficiaries.includes(member.id) ? 'text-white' : 'text-neutral-500'}`}>
+                    {member.name}
+                  </span>
+                </button>
+              ))}
+            </div>
+            {beneficiaries.length > 0 && targetAmount > 0 && (
+              <p className="text-xs text-neutral-500 text-center">
+                Each pays: ₹{(targetAmount / beneficiaries.length).toFixed(2)}
+              </p>
+            )}
+          </section>
+
+          <Button
+            disabled={!isValid || isLoading}
+            className={(!isValid || isLoading) ? 'opacity-30 cursor-not-allowed grayscale' : 'gold-glow'}
+            onClick={handleSubmit}
+          >
+            {isLoading ? <Loader2 size={20} className="animate-spin" /> : 'Authorize Entry'}
+          </Button>
+        </>
+      )}
+    </div>
+  );
+};

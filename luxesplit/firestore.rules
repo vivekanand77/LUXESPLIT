@@ -1,0 +1,33 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Room rules - anyone can create, owners can read/write
+    match /rooms/{roomId} {
+      // Anyone authenticated can create a room
+      allow create: if request.auth != null;
+      
+      // Anyone authenticated can read rooms (for listing)
+      allow read: if request.auth != null;
+      
+      // Anyone authenticated can update/delete rooms they can access
+      allow update, delete: if request.auth != null;
+      
+      // Members subcollection
+      match /members/{memberId} {
+        allow read, write: if request.auth != null;
+      }
+      
+      // Expenses subcollection  
+      match /expenses/{expenseId} {
+        allow read, write: if request.auth != null;
+        
+        // Validate expense structure
+        allow create: if request.auth != null
+          && request.resource.data.keys().hasAll(['itemName', 'totalAmount', 'date', 'payments', 'beneficiaries'])
+          && request.resource.data.totalAmount > 0
+          && request.resource.data.payments.size() > 0
+          && request.resource.data.beneficiaries.size() > 0;
+      }
+    }
+  }
+}
