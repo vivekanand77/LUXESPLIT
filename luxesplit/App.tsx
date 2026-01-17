@@ -9,12 +9,16 @@ import { DashboardScreen } from './screens/Dashboard';
 import { SettlementScreen } from './screens/Settlement';
 import { MemberProfileScreen } from './screens/MemberProfile';
 import { SettingsScreen } from './screens/Settings';
+import { JoinRoomScreen } from './screens/JoinRoom';
+import { RequestsScreen } from './screens/Requests';
+import { ErrorBoundary, ScreenErrorBoundary } from './components/ErrorBoundary';
+import { ConfirmationProvider } from './components/ConfirmDialog';
 
 const ScreenRenderer: React.FC = () => {
   const { currentScreen, activeRoom, setCurrentScreen, memberStats } = useApp();
 
   const getTitle = () => {
-    switch(currentScreen) {
+    switch (currentScreen) {
       case 'members': return 'Resident Management';
       case 'add-expense': return 'Authorization';
       case 'dashboard': return activeRoom?.name || 'Status';
@@ -42,6 +46,8 @@ const ScreenRenderer: React.FC = () => {
       case 'dashboard': return <DashboardScreen />;
       case 'settlement': return <SettlementScreen />;
       case 'settings': return <SettingsScreen />;
+      case 'join-room': return <JoinRoomScreen />;
+      case 'requests': return <RequestsScreen />;
       case 'member-profile': {
         const memberId = getSelectedMemberForProfile();
         if (!memberId) {
@@ -56,16 +62,22 @@ const ScreenRenderer: React.FC = () => {
 
   return (
     <MobileLayout title={getTitle()}>
-      {renderScreen()}
+      <ScreenErrorBoundary>
+        {renderScreen()}
+      </ScreenErrorBoundary>
     </MobileLayout>
   );
 };
 
 const App: React.FC = () => {
   return (
-    <AppProvider>
-      <ScreenRenderer />
-    </AppProvider>
+    <ErrorBoundary>
+      <ConfirmationProvider>
+        <AppProvider>
+          <ScreenRenderer />
+        </AppProvider>
+      </ConfirmationProvider>
+    </ErrorBoundary>
   );
 };
 

@@ -49,6 +49,22 @@ export interface JoinRequest {
   processedAt?: Date;
 }
 
+/**
+ * Room invite link for secure member addition.
+ * Stored in Firestore: rooms/{roomId}/invites/{inviteId}
+ */
+export interface RoomInvite {
+  id: string;              // Cryptographic invite ID
+  roomId: string;
+  createdBy: string;       // Firebase UID of inviter (owner)
+  createdByName: string;
+  createdAt: Date;
+  expiresAt: Date;         // Default 7 days
+  maxUses?: number;        // Optional usage limit
+  usedCount: number;       // Track how many times used
+  isActive: boolean;       // Can be manually revoked
+}
+
 // ============ SETTLEMENT PERIOD TYPES ============
 
 /**
@@ -89,6 +105,68 @@ export interface ObligationSummary {
   creditorId: string;
   creditorName: string;
   totalAmount: number;
+}
+
+// ============ SETTLEMENT CONFIRMATION TYPES ============
+
+/**
+ * Settlement confirmation record.
+ * Created when a creditor confirms they received payment from a debtor.
+ * Stored in Firestore: rooms/{roomId}/settlementConfirmations/{confirmationId}
+ * 
+ * Only the creditor (person owed money) can create this record.
+ * This provides an audit trail and allows partial settlements.
+ * 
+ * IMPORTANT: debtorId and creditorId use member IDs (not user IDs)
+ * for consistent lookup with obligations/settlements.
+ */
+export interface SettlementConfirmation {
+  id: string;
+  roomId: string;
+  
+  // Which obligation(s) this confirmation is for
+  obligationIds: string[];   // Can confirm multiple obligations at once
+  
+  // Settlement details (uses member IDs for consistency)
+  debtorId: string;          // Member ID of who paid
+  debtorName: string;
+  creditorId: string;        // Member ID of who received
+  creditorName: string;
+  
+  // Amount confirmed
+  amount: number;            // Total amount confirmed
+  
+  // Confirmation metadata
+  confirmedBy: string;       // Firebase UID of who confirmed
+  creditorUserId?: string;   // Firebase UID of creditor (for security audit)
+  confirmedAt: Date;
+  
+  // Optional reference (e.g., UPI transaction ID)
+  paymentReference?: string;
+  note?: string;
+}
+
+/**
+ * Aggregated settlement status for UI display.
+ * Groups obligations by creditor for creditor-centric view.
+ */
+export interface CreditorSettlementGroup {
+  creditorId: string;
+  creditorName: string;
+  totalOwed: number;         // Total amount owed to this creditor
+  confirmedAmount: number;   // Amount already confirmed
+  remainingAmount: number;   // Amount still pending
+  debtors: DebtorDetail[];   // Individual debtor breakdowns
+}
+
+export interface DebtorDetail {
+  debtorId: string;
+  debtorName: string;
+  amount: number;            // Amount this debtor owes to the creditor
+  confirmedAmount: number;   // Already confirmed
+  remainingAmount: number;   // Still pending
+  obligations: Obligation[]; // Specific obligations
+  isConfirmed: boolean;      // Fully confirmed?
 }
 
 // ============ REMINDER TYPES ============
@@ -147,6 +225,20 @@ export interface Payment {
   amount: number;
 }
 
+// Expense edit history record for audit trail
+export interface ExpenseEditRecord {
+  editedBy: string;          // Firebase UID of editor
+  editedAt: Date;
+  previousValues: {
+    itemName?: string;
+    totalAmount?: number;
+    date?: string;
+    payments?: Payment[];
+    beneficiaries?: string[];
+  };
+  reason?: string;           // Optional reason for the edit
+}
+
 export interface Expense {
   id: string;
   roomId: string;
@@ -155,10 +247,14 @@ export interface Expense {
   date: string;
   payments: Payment[];       // Multiple payers with their amounts
   beneficiaries: string[];   // Member IDs who benefit from this expense
-  // New fields for tracking
+  // Tracking fields
   createdBy?: string;        // Firebase UID of creator
   createdAt?: Date;
   periodId?: string;         // Set when archived to a period
+  // Audit trail
+  editHistory?: ExpenseEditRecord[];  // History of edits
+  lastEditedBy?: string;     // Firebase UID of last editor
+  lastEditedAt?: Date;
 }
 
 /**
@@ -174,25 +270,25 @@ export interface Expense {
  */
 export interface Obligation {
   id: string;
-  
+
   // Who owes money
   debtorId: string;
   debtorName: string;
-  
+
   // Who is owed money (the payer)
   creditorId: string;
   creditorName: string;
-  
+
   // Amount tracking for partial settlements
   amount: number;          // Remaining amount (for backward compatibility)
   originalAmount?: number; // Original obligation amount
   settledAmount?: number;  // Amount already settled
   remainingAmount?: number; // Amount still owed
-  
+
   // Link to source expense for auditability
   expenseId: string;
   expenseDescription: string;
-  
+
   // Room context
   roomId: string;
 }
@@ -233,7 +329,19 @@ export const APP_CONFIG = {
   JOIN_REQUEST_EXPIRY_HOURS: 24,     // Join requests expire after this
   REMINDER_COOLDOWN_HOURS: 24,       // Minimum time between reminders to same user
   DEFAULT_APPROVAL_QUORUM: 60,       // Default quorum percentage for join approvals
+  
+  // Rate limiting
+  INVITE_COOLDOWN_MINUTES: 5,        // Minimum time between invite generation
+  INVITE_MAX_PER_DAY: 10,            // Maximum invites per room per day
+  JOIN_REQUEST_COOLDOWN_MINUTES: 30, // Minimum time between join request retries
+  CONFIRMATION_COOLDOWN_SECONDS: 10, // Minimum time between settlement confirmations
+  EXPENSE_COOLDOWN_SECONDS: 5,       // Minimum time between expense additions
+  
+  // Anonymous user limits
+  ANONYMOUS_MAX_EXPENSE_AMOUNT: 50000,    // Max expense amount for anonymous users (₹50,000)
+  ANONYMOUS_MAX_EXPENSES_PER_DAY: 10,     // Max expenses per day for anonymous users
+  VERIFIED_MAX_EXPENSE_AMOUNT: 10000000,  // Max expense amount for verified users (₹1 crore)
 } as const;
 
-export type Screen = 'login' | 'members' | 'add-expense' | 'dashboard' | 'settlement' | 'member-profile' | 'settings';
+export type Screen = 'login' | 'members' | 'add-expense' | 'dashboard' | 'settlement' | 'member-profile' | 'settings' | 'join-room' | 'requests';
 

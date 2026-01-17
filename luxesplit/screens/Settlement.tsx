@@ -1,9 +1,11 @@
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../store';
 import { Heading, SubHeading, CurrencyText } from '../components/Typography';
 import { Button } from '../components/Button';
-import { ArrowRight, Receipt, Loader2, AlertTriangle, ChevronDown, ChevronUp, Lock, Bell, Check, Zap, List } from 'lucide-react';
+import { ArrowRight, Receipt, Loader2, AlertTriangle, ChevronDown, ChevronUp, Lock, Bell, Check, Zap, List, CheckCircle2, CircleDollarSign, User } from 'lucide-react';
+import { subscribeToSettlementConfirmations, confirmSettlement, calculateConfirmedAmounts, getPendingAmount } from '../services/firestore';
+import { SettlementConfirmation, CreditorSettlementGroup, DebtorDetail, Settlement } from '../types';
 
 export const SettlementScreen: React.FC = () => {
   const { 
@@ -16,15 +18,35 @@ export const SettlementScreen: React.FC = () => {
     canSendReminder,
     sendReminder,
     currentRoomMember,
-    user
+    user,
+    activeRoom
   } = useApp();
   const [showConfirm, setShowConfirm] = useState(false);
   const [expandedSettlement, setExpandedSettlement] = useState<number | null>(null);
+  const [expandedCreditor, setExpandedCreditor] = useState<string | null>(null);
   const [reminderSent, setReminderSent] = useState<Record<string, boolean>>({});
-  const [useOptimized, setUseOptimized] = useState(true); // Default to optimized view
+  const [useOptimized, setUseOptimized] = useState(true);
+  const [confirmations, setConfirmations] = useState<SettlementConfirmation[]>([]);
+  const [confirmingPayment, setConfirmingPayment] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useState<'personal' | 'creditor'>('personal'); // Toggle between personal and creditor-centric view
+
+  // Subscribe to settlement confirmations
+  useEffect(() => {
+    if (!activeRoom?.id) return;
+    
+    const unsubscribe = subscribeToSettlementConfirmations(activeRoom.id, (newConfirmations) => {
+      setConfirmations(newConfirmations);
+    });
+    
+    return () => unsubscribe();
+  }, [activeRoom?.id]);
+
+  // Calculate confirmed amounts map
+  const confirmedAmounts = useMemo(() => calculateConfirmedAmounts(confirmations), [confirmations]);
 
   // Get current user's member ID
   const currentMemberId = currentRoomMember?.memberId;
+  const currentUserId = user?.uid;
   
   // Use either optimized or full settlements based on toggle
   const activeSettlements = useOptimized ? optimizedSettlements : settlements;
@@ -33,6 +55,49 @@ export const SettlementScreen: React.FC = () => {
   const mySettlements = activeSettlements.filter(s => 
     s.fromId === currentMemberId || s.toId === currentMemberId
   );
+
+  // Create creditor-centric grouping of all settlements
+  const creditorGroups = useMemo((): CreditorSettlementGroup[] => {
+    const groupMap = new Map<string, CreditorSettlementGroup>();
+    
+    for (const settlement of activeSettlements) {
+      const { toId: creditorId, to: creditorName, fromId: debtorId, from: debtorName, amount, obligations } = settlement;
+      
+      if (!groupMap.has(creditorId)) {
+        groupMap.set(creditorId, {
+          creditorId,
+          creditorName,
+          totalOwed: 0,
+          confirmedAmount: 0,
+          remainingAmount: 0,
+          debtors: []
+        });
+      }
+      
+      const group = groupMap.get(creditorId)!;
+      const confirmedForPair = confirmedAmounts.get(`${debtorId}_${creditorId}`) || 0;
+      const remaining = Math.max(0, amount - confirmedForPair);
+      
+      group.totalOwed += amount;
+      group.confirmedAmount += Math.min(confirmedForPair, amount);
+      group.remainingAmount += remaining;
+      
+      group.debtors.push({
+        debtorId,
+        debtorName,
+        amount,
+        confirmedAmount: Math.min(confirmedForPair, amount),
+        remainingAmount: remaining,
+        obligations: obligations || [],
+        isConfirmed: remaining < 0.01
+      });
+    }
+    
+    return Array.from(groupMap.values()).sort((a, b) => b.remainingAmount - a.remainingAmount);
+  }, [activeSettlements, confirmedAmounts]);
+
+  // Get groups where current user is the creditor (can confirm payments)
+  const myCreditorGroups = creditorGroups.filter(g => g.creditorId === currentMemberId);
   
   // Get current user's stats only
   const myStats = memberStats.find(s => s.memberId === currentMemberId);
@@ -42,7 +107,7 @@ export const SettlementScreen: React.FC = () => {
     setShowConfirm(false);
   };
 
-  const handleSendReminder = async (settlement: typeof settlements[0]) => {
+  const handleSendReminder = async (settlement: Settlement) => {
     if (!settlement.fromId || !settlement.toId) return;
     
     const key = `${settlement.fromId}-${settlement.toId}`;
@@ -51,17 +116,38 @@ export const SettlementScreen: React.FC = () => {
     const obligationIds = settlement.obligations?.map(o => o.id) || [];
     const result = await sendReminder(
       settlement.fromId, 
-      settlement.from, // Using name as we have it
+      settlement.from,
       obligationIds,
       settlement.amount
     );
     
     if (result.success) {
       setReminderSent(prev => ({ ...prev, [key]: true }));
-      // Reset after 5 seconds to allow re-sending
       setTimeout(() => {
         setReminderSent(prev => ({ ...prev, [key]: false }));
       }, 5000);
+    }
+  };
+
+  const handleConfirmPayment = async (debtorId: string, debtorName: string, amount: number, obligationIds: string[]) => {
+    if (!activeRoom?.id || !currentMemberId) return;
+    
+    const key = `${debtorId}_${currentMemberId}`;
+    setConfirmingPayment(key);
+    
+    try {
+      await confirmSettlement(
+        activeRoom.id,
+        debtorId,
+        debtorName,
+        currentMemberId,  // Pass creditor's member ID for consistent lookup
+        amount,
+        obligationIds
+      );
+    } catch (error) {
+      console.error('Failed to confirm payment:', error);
+    } finally {
+      setConfirmingPayment(null);
     }
   };
 
@@ -77,6 +163,10 @@ export const SettlementScreen: React.FC = () => {
     setExpandedSettlement(expandedSettlement === idx ? null : idx);
   };
 
+  const toggleCreditorExpanded = (creditorId: string) => {
+    setExpandedCreditor(expandedCreditor === creditorId ? null : creditorId);
+  };
+
   return (
     <div className="space-y-10 animate-in fade-in slide-in-from-bottom-4 duration-500 pb-12">
       <div className="flex flex-col items-center text-center space-y-3 pt-4">
@@ -89,26 +179,54 @@ export const SettlementScreen: React.FC = () => {
         </div>
       </div>
 
-      <section className="space-y-4">
-        {/* Toggle between optimized and detailed view */}
-        <div className="flex items-center justify-between">
-          <SubHeading>Your Transfers</SubHeading>
-          <div className="flex items-center gap-2 bg-[#141414] rounded-lg p-1 border border-white/5">
-            <button
-              onClick={() => setUseOptimized(true)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
-                useOptimized 
-                  ? 'bg-[#D4AF37]/20 text-[#D4AF37]' 
-                  : 'text-neutral-500 hover:text-neutral-300'
-              }`}
-            >
-              <Zap size={12} />
-              Smart
-            </button>
-            <button
-              onClick={() => setUseOptimized(false)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
-                !useOptimized 
+      {/* View Mode Toggle - Personal vs Creditor View */}
+      <div className="flex items-center justify-center gap-2 bg-[#141414] rounded-lg p-1 border border-white/5">
+        <button
+          onClick={() => setViewMode('personal')}
+          className={`flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium transition-all ${
+            viewMode === 'personal'
+              ? 'bg-white/10 text-white'
+              : 'text-neutral-500 hover:text-neutral-300'
+          }`}
+        >
+          <User size={14} />
+          My Transfers
+        </button>
+        <button
+          onClick={() => setViewMode('creditor')}
+          className={`flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium transition-all ${
+            viewMode === 'creditor'
+              ? 'bg-white/10 text-white'
+              : 'text-neutral-500 hover:text-neutral-300'
+          }`}
+        >
+          <CircleDollarSign size={14} />
+          Confirm Payments
+        </button>
+      </div>
+
+      {/* PERSONAL VIEW - Your Transfers */}
+      {viewMode === 'personal' && (
+        <section className="space-y-4">
+          {/* Toggle between optimized and detailed view */}
+          <div className="flex items-center justify-between">
+            <SubHeading>Your Transfers</SubHeading>
+            <div className="flex items-center gap-2 bg-[#141414] rounded-lg p-1 border border-white/5">
+              <button
+                onClick={() => setUseOptimized(true)}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
+                  useOptimized 
+                    ? 'bg-[#D4AF37]/20 text-[#D4AF37]' 
+                    : 'text-neutral-500 hover:text-neutral-300'
+                }`}
+              >
+                <Zap size={12} />
+                Smart
+              </button>
+              <button
+                onClick={() => setUseOptimized(false)}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
+                  !useOptimized 
                   ? 'bg-[#D4AF37]/20 text-[#D4AF37]' 
                   : 'text-neutral-500 hover:text-neutral-300'
               }`}
@@ -221,8 +339,165 @@ export const SettlementScreen: React.FC = () => {
           </div>
         )}
       </section>
+      )}
 
-      {/* Your Balance Summary */}
+      {/* CREDITOR VIEW - Confirm Payments You're Owed */}
+      {viewMode === 'creditor' && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between">
+            <SubHeading>Payments Owed to You</SubHeading>
+          </div>
+          
+          {myCreditorGroups.length === 0 || myCreditorGroups.every(g => g.remainingAmount < 0.01) ? (
+            <div className="p-8 bg-[#141414] rounded-2xl border border-white/5 text-center">
+              <div className="w-12 h-12 mx-auto mb-3 rounded-full bg-green-500/10 flex items-center justify-center">
+                <CheckCircle2 size={24} className="text-green-400" />
+              </div>
+              <p className="text-neutral-500">
+                {myCreditorGroups.length === 0 
+                  ? 'No one owes you money right now'
+                  : 'All payments confirmed! 🎉'}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {myCreditorGroups.map((group) => (
+                <div key={group.creditorId} className="bg-[#141414] rounded-2xl border border-white/5 overflow-hidden">
+                  {/* Creditor summary header */}
+                  <div className="p-4 border-b border-white/5">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <p className="text-xs text-neutral-500 uppercase tracking-widest mb-1">Total Owed to You</p>
+                        <CurrencyText value={group.totalOwed} className="text-xl font-bold text-white" />
+                      </div>
+                      <div className="text-right">
+                        <p className="text-xs text-neutral-500 mb-1">
+                          {group.confirmedAmount > 0 ? 'Confirmed' : 'Pending'}
+                        </p>
+                        {group.confirmedAmount > 0 && (
+                          <p className="text-sm text-green-400">
+                            ₹{group.confirmedAmount.toFixed(0)} received
+                          </p>
+                        )}
+                        {group.remainingAmount > 0.01 && (
+                          <p className="text-sm text-yellow-400">
+                            ₹{group.remainingAmount.toFixed(0)} pending
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  
+                  {/* Individual debtors */}
+                  <div className="divide-y divide-white/5">
+                    {group.debtors.map((debtor) => {
+                      const pairKey = `${debtor.debtorId}_${group.creditorId}`;
+                      const isConfirming = confirmingPayment === pairKey;
+                      const hasPending = debtor.remainingAmount > 0.01;
+                      
+                      return (
+                        <div key={debtor.debtorId} className="p-4">
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-3">
+                              <div className="w-10 h-10 rounded-full bg-white/10 flex items-center justify-center">
+                                <User size={18} className="text-neutral-400" />
+                              </div>
+                              <div>
+                                <p className="font-medium text-white">{debtor.debtorName}</p>
+                                <p className="text-xs text-neutral-500">
+                                  Owes you <CurrencyText value={debtor.amount} className="text-neutral-400" />
+                                </p>
+                              </div>
+                            </div>
+                            
+                            <div className="flex items-center gap-2">
+                              {debtor.isConfirmed ? (
+                                <div className="flex items-center gap-1.5 px-3 py-1.5 bg-green-500/20 text-green-400 rounded-lg text-xs font-medium">
+                                  <CheckCircle2 size={14} />
+                                  Confirmed
+                                </div>
+                              ) : hasPending ? (
+                                <button
+                                  onClick={() => handleConfirmPayment(
+                                    debtor.debtorId, 
+                                    debtor.debtorName, 
+                                    debtor.remainingAmount,
+                                    debtor.obligations.map(o => o.id)
+                                  )}
+                                  disabled={isConfirming}
+                                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#D4AF37]/20 text-[#D4AF37] hover:bg-[#D4AF37]/30 rounded-lg text-xs font-medium transition-all"
+                                >
+                                  {isConfirming ? (
+                                    <Loader2 size={14} className="animate-spin" />
+                                  ) : (
+                                    <>
+                                      <Check size={14} />
+                                      Confirm ₹{debtor.remainingAmount.toFixed(0)}
+                                    </>
+                                  )}
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                          
+                          {/* Show partial confirmation progress */}
+                          {debtor.confirmedAmount > 0 && debtor.remainingAmount > 0.01 && (
+                            <div className="mt-3 bg-white/5 rounded-lg p-2">
+                              <div className="flex justify-between text-xs mb-1">
+                                <span className="text-neutral-500">Payment progress</span>
+                                <span className="text-neutral-400">
+                                  ₹{debtor.confirmedAmount.toFixed(0)} / ₹{debtor.amount.toFixed(0)}
+                                </span>
+                              </div>
+                              <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
+                                <div 
+                                  className="h-full bg-green-500 rounded-full transition-all"
+                                  style={{ width: `${(debtor.confirmedAmount / debtor.amount) * 100}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
+                          
+                          {/* Expandable obligation details */}
+                          {debtor.obligations.length > 0 && (
+                            <>
+                              <button
+                                onClick={() => toggleCreditorExpanded(`${group.creditorId}_${debtor.debtorId}`)}
+                                className="w-full mt-3 py-2 flex items-center justify-center gap-1.5 text-xs text-neutral-500 hover:text-neutral-300 transition-colors"
+                              >
+                                <span>View {debtor.obligations.length} expense{debtor.obligations.length > 1 ? 's' : ''}</span>
+                                {expandedCreditor === `${group.creditorId}_${debtor.debtorId}` 
+                                  ? <ChevronUp size={14} /> 
+                                  : <ChevronDown size={14} />}
+                              </button>
+                              
+                              {expandedCreditor === `${group.creditorId}_${debtor.debtorId}` && (
+                                <div className="mt-2 space-y-1.5 animate-in slide-in-from-top-2 duration-200">
+                                  {debtor.obligations.map((obligation, oIdx) => (
+                                    <div 
+                                      key={oIdx} 
+                                      className="flex items-center justify-between py-2 px-3 bg-white/5 rounded-lg"
+                                    >
+                                      <span className="text-sm text-neutral-300">{obligation.expenseDescription}</span>
+                                      <CurrencyText value={obligation.amount} className="text-sm font-medium" />
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Your Balance Summary - show in both views */}
       {myStats && (
         <section className="space-y-4">
           <SubHeading>Your Balance</SubHeading>

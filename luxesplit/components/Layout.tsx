@@ -1,11 +1,11 @@
 
 import React from 'react';
 import { useApp } from '../store';
-import { Users, Plus, LayoutDashboard, Receipt, LogOut, Settings } from 'lucide-react';
+import { Users, Plus, LayoutDashboard, Receipt, LogOut, Settings, Bell } from 'lucide-react';
 import { JoinRequestsPanel } from './JoinRequestsPanel';
 
 export const MobileLayout: React.FC<{ children: React.ReactNode; title?: string }> = ({ children, title }) => {
-  const { currentScreen, setCurrentScreen, currentRoomMember } = useApp();
+  const { currentScreen, setCurrentScreen, currentRoomMember, pendingJoinRequests } = useApp();
 
   const navItems = [
     { id: 'members', icon: Users, label: 'Members' },
@@ -24,6 +24,9 @@ export const MobileLayout: React.FC<{ children: React.ReactNode; title?: string 
     );
   }
 
+  const isOwner = currentRoomMember?.role === 'OWNER';
+  const pendingCount = pendingJoinRequests.length;
+
   return (
     <div className="flex flex-col h-screen bg-[#0A0A0A] text-white overflow-hidden max-w-md mx-auto relative border-x border-white/5">
       {/* Header */}
@@ -34,33 +37,46 @@ export const MobileLayout: React.FC<{ children: React.ReactNode; title?: string 
           </h1>
           {/* Role badge */}
           {currentRoomMember && (
-            <span className={`text-[8px] px-2 py-0.5 rounded-full uppercase tracking-wider font-bold ${
-              currentRoomMember.role === 'OWNER' 
-                ? 'bg-[#D4AF37]/20 text-[#D4AF37]' 
+            <span className={`text-[8px] px-2 py-0.5 rounded-full uppercase tracking-wider font-bold ${currentRoomMember.role === 'OWNER'
+                ? 'bg-[#D4AF37]/20 text-[#D4AF37]'
                 : currentRoomMember.role === 'FROZEN'
-                ? 'bg-red-500/20 text-red-500'
-                : 'bg-white/10 text-neutral-400'
-            }`}>
+                  ? 'bg-red-500/20 text-red-500'
+                  : 'bg-white/10 text-neutral-400'
+              }`}>
               {currentRoomMember.role.replace('_', ' ')}
             </span>
           )}
         </div>
         <div className="flex items-center gap-2">
-          <button 
-            onClick={() => setCurrentScreen('settings')} 
+          {/* Requests notification bell (owners only) */}
+          {isOwner && (
+            <button
+              onClick={() => setCurrentScreen('requests')}
+              className="p-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 hover:border-orange-500/30 transition-all relative"
+            >
+              <Bell size={18} className={pendingCount > 0 ? 'text-orange-500' : 'text-neutral-400'} />
+              {pendingCount > 0 && (
+                <span className="absolute -top-1 -right-1 w-5 h-5 bg-orange-500 text-white text-[10px] font-bold rounded-full flex items-center justify-center animate-pulse">
+                  {pendingCount}
+                </span>
+              )}
+            </button>
+          )}
+          <button
+            onClick={() => setCurrentScreen('settings')}
             className="p-2 bg-white/5 rounded-full border border-white/10 hover:bg-white/10 transition-colors"
           >
             <Settings size={16} className="text-neutral-500" />
           </button>
-          <button 
-            onClick={() => setCurrentScreen('login')} 
+          <button
+            onClick={() => setCurrentScreen('login')}
             className="p-2 bg-white/5 rounded-full border border-white/10 hover:bg-white/10 transition-colors"
           >
             <LogOut size={16} className="text-neutral-500" />
           </button>
         </div>
       </header>
-      
+
       {/* Join Requests Panel (for owners) */}
       <JoinRequestsPanel />
 

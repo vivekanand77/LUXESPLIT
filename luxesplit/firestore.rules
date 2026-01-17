@@ -24,17 +24,17 @@ service cloud.firestore {
     
     function isRoomOwner(roomId) {
       let member = getRoomMember(roomId);
-      return member != null && member.data.role == 'OWNER';
+      return member != null && 'role' in member.data && member.data.role == 'OWNER';
     }
     
     function isRoomMember(roomId) {
       let member = getRoomMember(roomId);
-      return member != null && member.data.role in ['OWNER', 'MEMBER', 'ANONYMOUS_MEMBER'];
+      return member != null && 'role' in member.data && member.data.role in ['OWNER', 'MEMBER', 'ANONYMOUS_MEMBER'];
     }
     
     function isNotFrozen(roomId) {
       let member = getRoomMember(roomId);
-      return member != null && member.data.role != 'FROZEN';
+      return member != null && 'role' in member.data && member.data.role != 'FROZEN';
     }
     
     // Room rules
@@ -53,8 +53,12 @@ service cloud.firestore {
       
       // Room Members subcollection
       match /roomMembers/{memberId} {
-        // Any authenticated user can read members
-        allow read: if isAuthenticated();
+        // Users can always read their OWN membership document (to check if they're a member)
+        // Other members can read the full list if they're already a room member
+        allow read: if isAuthenticated() && (
+          memberId == request.auth.uid ||
+          isRoomMember(roomId)
+        );
         
         // Users can add themselves as anonymous members
         allow create: if isAuthenticated() && memberId == request.auth.uid;
@@ -63,7 +67,7 @@ service cloud.firestore {
         allow update: if isAuthenticated() && (
           // Users can update their own verification status
           (memberId == request.auth.uid && 
-           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isVerified', 'displayName'])) ||
+           request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isVerified', 'displayName', 'lastActiveAt'])) ||
           // Owners can update roles (except their own owner role)
           (isRoomOwner(roomId) && isVerified())
         );
@@ -74,14 +78,14 @@ service cloud.firestore {
       
       // Legacy Members subcollection (room member list)
       match /members/{memberId} {
-        // Anyone in room can read members
-        allow read: if isAuthenticated();
+        // Only room members can read the member list
+        allow read: if isAuthenticated() && isRoomMember(roomId);
         
-        // Anyone can add members (for now - will be restricted later)
-        allow create: if isAuthenticated();
+        // Only room members can add members
+        allow create: if isAuthenticated() && isRoomMember(roomId);
         
         // Members can be updated by room participants
-        allow update: if isAuthenticated();
+        allow update: if isAuthenticated() && isRoomMember(roomId);
         
         // Members cannot be deleted
         allow delete: if false;
@@ -89,18 +93,18 @@ service cloud.firestore {
       
       // Expenses subcollection  
       match /expenses/{expenseId} {
-        // Anyone authenticated can read expenses
-        allow read: if isAuthenticated();
+        // Only room members can read expenses
+        allow read: if isAuthenticated() && isRoomMember(roomId);
         
-        // Anyone authenticated can add expenses
-        allow create: if isAuthenticated()
+        // Only room members can add expenses
+        allow create: if isAuthenticated() && isRoomMember(roomId)
           && request.resource.data.keys().hasAll(['itemName', 'totalAmount', 'date', 'payments', 'beneficiaries'])
           && request.resource.data.totalAmount > 0
           && request.resource.data.payments.size() > 0
           && request.resource.data.beneficiaries.size() > 0;
         
         // Only the expense creator can update (within 24 hours) OR verified members anytime
-        allow update: if isAuthenticated() && (
+        allow update: if isAuthenticated() && isRoomMember(roomId) && (
           // Verified users can always update
           isVerified() ||
           // Anonymous users can update their own expenses within 24 hours
@@ -112,24 +116,39 @@ service cloud.firestore {
         allow delete: if false;
       }
       
-      // Settlement Periods subcollection
-      match /settlementPeriods/{periodId} {
-        // Anyone authenticated can read settlement history
-        allow read: if isAuthenticated();
+      // Settlement Periods subcollection (using 'periods' to match code)
+      match /periods/{periodId} {
+        // Only room members can read settlement history
+        allow read: if isAuthenticated() && isRoomMember(roomId);
         
         // Only verified owners can create settlement periods
         allow create: if isAuthenticated() && isRoomOwner(roomId) && isVerified();
         
         // Settlement periods are immutable
         allow update, delete: if false;
+        
+        // Archived expenses within a period
+        match /expenses/{expenseId} {
+          // Only room members can read archived expenses
+          allow read: if isAuthenticated() && isRoomMember(roomId);
+          
+          // Only created during settlement execution (by owner)
+          allow create: if isAuthenticated() && isRoomOwner(roomId) && isVerified();
+          
+          // Archived expenses are immutable
+          allow update, delete: if false;
+        }
       }
       
       // Join Requests subcollection
       match /joinRequests/{requestId} {
-        // Owners can read all join requests
+        // Room owners can read all join requests (for management)
+        // Room members can read all join requests (for visibility)
+        // Individual users can read their own request
+        // NOTE: For queries (list), we need isRoomMember check since resource.data isn't available
         allow read: if isAuthenticated() && (
-          isRoomOwner(roomId) || 
-          resource.data.userId == request.auth.uid
+          isRoomMember(roomId) ||
+          (resource != null && resource.data.userId == request.auth.uid)
         );
         
         // Anyone can create a join request for themselves
@@ -145,19 +164,111 @@ service cloud.firestore {
       
       // Payment Reminders subcollection
       match /reminders/{reminderId} {
-        // Users can read their own reminders (sent or received)
-        allow read: if isAuthenticated() && (
+        // Room members can read their own reminders (sent or received)
+        allow read: if isAuthenticated() && isRoomMember(roomId) && (
           resource.data.fromUserId == request.auth.uid ||
           resource.data.toUserId == request.auth.uid
         );
         
-        // Verified users can send reminders
-        allow create: if isAuthenticated() && isVerified() &&
+        // Verified room members can send reminders
+        allow create: if isAuthenticated() && isRoomMember(roomId) && isVerified() &&
           request.resource.data.fromUserId == request.auth.uid;
         
         // Reminders are immutable
         allow update, delete: if false;
       }
+      
+      // Room Invites subcollection
+      match /invites/{inviteId} {
+        // Anyone authenticated can read invites (to validate invite links)
+        allow read: if isAuthenticated();
+        
+        // Only verified owners can create invites
+        allow create: if isAuthenticated() && isRoomOwner(roomId) && isVerified();
+        
+        // Allow invite update:
+        // - Owners can update any field (revoke, etc.)
+        // - Any authenticated user can increment usedCount (when using invite)
+        allow update: if isAuthenticated() && (
+          (isRoomOwner(roomId) && isVerified()) ||
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['usedCount']))
+        );
+        
+        // Invites cannot be deleted
+        allow delete: if false;
+      }
+      
+      // Settlement Confirmations subcollection
+      // Tracks when creditors confirm they received payment from debtors
+      // NOTE: creditorId is a memberId (not userId) for consistent lookup with obligations
+      //       creditorUserId is the Firebase UID for security validation
+      match /settlementConfirmations/{confirmationId} {
+        // Room members can read all confirmations
+        allow read: if isAuthenticated() && isRoomMember(roomId);
+        
+        // Only the CREDITOR (person owed money) can create a confirmation
+        // Comprehensive validation:
+        allow create: if isAuthenticated() && isRoomMember(roomId) &&
+          // Required fields present
+          request.resource.data.keys().hasAll(['roomId', 'debtorId', 'creditorId', 'creditorUserId', 'amount', 'confirmedBy', 'confirmedAt']) &&
+          // Confirmer must be the creditor (via Firebase UID)
+          request.resource.data.confirmedBy == request.auth.uid &&
+          request.resource.data.creditorUserId == request.auth.uid &&
+          // Room ID must match
+          request.resource.data.roomId == roomId &&
+          // Amount must be positive and reasonable (max 10 million)
+          request.resource.data.amount > 0 &&
+          request.resource.data.amount <= 10000000 &&
+          // Debtor and creditor IDs must be valid strings (memberIds)
+          request.resource.data.debtorId is string &&
+          request.resource.data.debtorId.size() > 0 &&
+          request.resource.data.creditorId is string &&
+          request.resource.data.creditorId.size() > 0 &&
+          // Cannot confirm payment to yourself (debtor memberId != creditor memberId)
+          request.resource.data.debtorId != request.resource.data.creditorId;
+        
+        // Confirmations are immutable (audit trail)
+        allow update, delete: if false;
+      }
+      
+      // Rate Limits subcollection (internal tracking)
+      match /rateLimits/{limitId} {
+        // Only the server/backend can read rate limits
+        allow read: if isAuthenticated() && isRoomMember(roomId);
+        
+        // Users can create/update their own rate limit records
+        allow create, update: if isAuthenticated() && 
+          limitId.matches('.*' + request.auth.uid + '.*');
+        
+        // Rate limits cannot be deleted
+        allow delete: if false;
+      }
+      
+      // Reminder Cooldowns subcollection
+      match /reminderCooldowns/{cooldownId} {
+        allow read: if isAuthenticated() && isRoomMember(roomId);
+        allow create, update: if isAuthenticated() && 
+          cooldownId.matches(request.auth.uid + '_.*');
+        allow delete: if false;
+      }
+      
+      // Obligations subcollection (used during settlement cleanup)
+      match /obligations/{obligationId} {
+        // Room members can read obligations
+        allow read: if isAuthenticated() && isRoomMember(roomId);
+        
+        // Only verified owners can create/update obligations (during settlement)
+        allow create, update: if isAuthenticated() && isRoomOwner(roomId) && isVerified();
+        
+        // Obligations cannot be deleted
+        allow delete: if false;
+      }
+    }
+    
+    // Global User Rate Limits (for cross-room rate limiting)
+    match /userRateLimits/{userId} {
+      // Users can only read/write their own rate limits
+      allow read, write: if isAuthenticated() && userId == request.auth.uid;
     }
   }
 }

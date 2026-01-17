@@ -14,7 +14,6 @@ import {
   subscribeToMembers,
   subscribeToExpenses,
   createRoom as createRoomInFirestore,
-  addMember as addMemberToFirestore,
   addExpense as addExpenseToFirestore,
   calculateMemberStats,
   calculateSettlements,
@@ -33,14 +32,15 @@ import {
   updateMemberVerificationStatus,
   transferOwnership as transferOwnershipInFirestore
 } from './services/firestore';
-import { 
+import {
   signInWithGoogle,
-  getUserDisplayName 
+  getUserDisplayName,
+  signOut as signOutFromAuth
 } from './services/auth';
-import { 
-  canExecuteSettlement, 
+import {
+  canExecuteSettlement,
   canManageJoinRequests,
-  canSendReminder 
+  canSendReminder
 } from './services/permissions';
 
 interface AppState {
@@ -61,17 +61,17 @@ interface AppState {
   memberStats: MemberStats[];
   settlements: Settlement[];
   optimizedSettlements: Settlement[];
-  
+
   // Role-based access
   currentRoomMember: RoomMember | null;
   allRoomMembers: RoomMember[];  // All members with their userIds for transfers
-  
+
   // Join requests (for owner)
   pendingJoinRequests: JoinRequest[];
-  
+
   // Settlement periods (history)
   settlementPeriods: SettlementPeriod[];
-  
+
   // Reminders
   reminders: PaymentReminder[];
 
@@ -79,22 +79,25 @@ interface AppState {
   isLoading: boolean;
 
   // Actions
-  addMember: (name: string) => Promise<void>;
-  addExpense: (expense: Omit<Expense, 'id'>) => Promise<void>;
+
+  addExpense: (expense: Omit<Expense, 'id'>) => Promise<{ success: boolean; error?: string }>;
   addRoom: (name: string) => Promise<void>;
   executeSettlement: () => Promise<{ success: boolean; error?: string }>;
-  
+
   // Room management
   approveJoinRequest: (requestId: string) => Promise<void>;
   rejectJoinRequest: (requestId: string) => Promise<void>;
   requestToJoinRoom: (roomId: string, userName: string) => Promise<void>;
   sendReminder: (toUserId: string, toUserName: string, obligationIds: string[], totalAmount: number, message?: string) => Promise<{ success: boolean; error?: string }>;
   transferOwnership: (newOwnerId: string) => Promise<{ success: boolean; error?: string }>;
-  
+
   // Permission checks
   canExecuteSettlement: () => { allowed: boolean; reason?: string };
   canManageJoinRequests: () => { allowed: boolean; reason?: string };
   canSendReminder: () => { allowed: boolean; reason?: string };
+
+  // Auth
+  signOut: () => Promise<void>;
 }
 
 const AppContext = createContext<AppState | undefined>(undefined);
@@ -104,8 +107,16 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [user, setUser] = useState<User | null>(null);
   const [isAuthLoading, setIsAuthLoading] = useState(true);
 
-  // Navigation
-  const [currentScreen, setCurrentScreen] = useState<Screen>('login');
+  // Navigation - check for invite link in URL
+  const getInitialScreen = (): Screen => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('invite')) {
+      return 'join-room';
+    }
+    return 'login';
+  };
+  
+  const [currentScreen, setCurrentScreen] = useState<Screen>(getInitialScreen);
   const [activeRoom, setActiveRoom] = useState<Room | null>(null);
 
   // Data
@@ -118,7 +129,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [memberStats, setMemberStats] = useState<MemberStats[]>([]);
   const [settlements, setSettlements] = useState<Settlement[]>([]);
   const [optimizedSettlements, setOptimizedSettlements] = useState<Settlement[]>([]);
-  
+
   // Role-based state
   const [currentRoomMember, setCurrentRoomMember] = useState<RoomMember | null>(null);
   const [allRoomMembers, setAllRoomMembers] = useState<RoomMember[]>([]);
@@ -176,7 +187,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     return unsubscribe;
   }, [activeRoom?.id]);
-  
+
   // Subscribe to current user's room membership
   useEffect(() => {
     if (!activeRoom || !user) {
@@ -184,13 +195,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return;
     }
 
+    console.log('[DEBUG] Subscribing to room member:', activeRoom.id, user.uid);
     const unsubscribe = subscribeToRoomMember(activeRoom.id, user.uid, (member) => {
+      console.log('[DEBUG] Room member received:', member);
       setCurrentRoomMember(member);
     });
 
     return unsubscribe;
   }, [activeRoom?.id, user?.uid]);
-  
+
   // Subscribe to all room members (for ownership transfer)
   useEffect(() => {
     if (!activeRoom) {
@@ -204,21 +217,29 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     return unsubscribe;
   }, [activeRoom?.id]);
-  
+
   // Subscribe to pending join requests (for owners)
   useEffect(() => {
+    console.log('[DEBUG] Join requests effect:', { 
+      hasRoom: !!activeRoom, 
+      hasUser: !!user, 
+      memberRole: currentRoomMember?.role 
+    });
+    
     if (!activeRoom || !user || currentRoomMember?.role !== 'OWNER') {
       setPendingJoinRequests([]);
       return;
     }
 
+    console.log('[DEBUG] Subscribing to join requests for room:', activeRoom.id);
     const unsubscribe = subscribeToPendingJoinRequests(activeRoom.id, (requests) => {
+      console.log('[DEBUG] Join requests received:', requests);
       setPendingJoinRequests(requests);
     });
 
     return unsubscribe;
   }, [activeRoom?.id, user?.uid, currentRoomMember?.role]);
-  
+
   // Subscribe to settlement periods
   useEffect(() => {
     if (!activeRoom) {
@@ -232,7 +253,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     return unsubscribe;
   }, [activeRoom?.id]);
-  
+
   // Subscribe to reminders for current user
   useEffect(() => {
     if (!activeRoom || !user) {
@@ -263,17 +284,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   // ============ ACTIONS ============
 
-  const addMember = async (name: string) => {
-    if (!activeRoom) return;
-    setIsLoading(true);
-    try {
-      await addMemberToFirestore(activeRoom.id, name);
-    } catch (error) {
-      console.error('Failed to add member:', error);
-    } finally {
-      setIsLoading(false);
-    }
-  };
+
 
   const addRoom = async (name: string) => {
     setIsLoading(true);
@@ -287,12 +298,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
   };
 
-  const addExpense = async (expense: Omit<Expense, 'id'>) => {
+  const addExpense = async (expense: Omit<Expense, 'id'>): Promise<{ success: boolean; error?: string }> => {
     setIsLoading(true);
     try {
       await addExpenseToFirestore(expense);
-    } catch (error) {
+      return { success: true };
+    } catch (error: any) {
       console.error('Failed to add expense:', error);
+      return { success: false, error: error.message || 'Failed to add expense' };
     } finally {
       setIsLoading(false);
     }
@@ -306,13 +319,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (!activeRoom) {
       return { success: false, error: 'No active room' };
     }
-    
+
     // Check permissions
     const permission = canExecuteSettlement(user, currentRoomMember);
     if (!permission.allowed) {
       return { success: false, error: permission.reason };
     }
-    
+
     setIsLoading(true);
     try {
       await executeSettlementInFirestore(activeRoom.id, getUserDisplayName(user));
@@ -324,13 +337,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setIsLoading(false);
     }
   };
-  
+
   /**
    * Approve a pending join request.
    */
   const approveJoinRequest = async (requestId: string) => {
     if (!activeRoom) return;
-    
+
     setIsLoading(true);
     try {
       await approveJoinRequestInFirestore(activeRoom.id, requestId);
@@ -340,13 +353,13 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setIsLoading(false);
     }
   };
-  
+
   /**
    * Reject a pending join request.
    */
   const rejectJoinRequest = async (requestId: string) => {
     if (!activeRoom) return;
-    
+
     setIsLoading(true);
     try {
       await rejectJoinRequestInFirestore(activeRoom.id, requestId);
@@ -356,7 +369,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setIsLoading(false);
     }
   };
-  
+
   /**
    * Request to join a room.
    */
@@ -370,7 +383,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setIsLoading(false);
     }
   };
-  
+
   /**
    * Send a payment reminder.
    */
@@ -384,12 +397,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (!activeRoom) {
       return { success: false, error: 'No active room' };
     }
-    
+
     const permission = canSendReminder(user, currentRoomMember);
     if (!permission.allowed) {
       return { success: false, error: permission.reason };
     }
-    
+
     setIsLoading(true);
     try {
       await sendPaymentReminderInFirestore(activeRoom.id, toUserId, toUserName, obligationIds, totalAmount, message);
@@ -401,7 +414,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setIsLoading(false);
     }
   };
-  
+
   /**
    * Transfer room ownership to another member.
    */
@@ -409,11 +422,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     if (!activeRoom) {
       return { success: false, error: 'No active room' };
     }
-    
+
     if (currentRoomMember?.role !== 'OWNER') {
       return { success: false, error: 'Only the owner can transfer ownership' };
     }
-    
+
     setIsLoading(true);
     try {
       await transferOwnershipInFirestore(activeRoom.id, newOwnerId);
@@ -425,12 +438,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setIsLoading(false);
     }
   };
-  
+
   // ============ PERMISSION CHECK WRAPPERS ============
-  
+
   const checkCanExecuteSettlement = () => canExecuteSettlement(user, currentRoomMember);
   const checkCanManageJoinRequests = () => canManageJoinRequests(user, currentRoomMember);
   const checkCanSendReminder = () => canSendReminder(user, currentRoomMember);
+
+  const signOut = async () => {
+    await signOutFromAuth();
+    setActiveRoom(null);
+    setCurrentScreen('login');
+    // Clear invite from URL if present
+    if (window.location.search.includes('invite=')) {
+      window.history.replaceState({}, '', window.location.pathname);
+    }
+  };
 
   return (
     <AppContext.Provider
@@ -453,7 +476,6 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         settlementPeriods,
         reminders,
         isLoading,
-        addMember,
         addExpense,
         addRoom,
         executeSettlement,
@@ -465,6 +487,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         canExecuteSettlement: checkCanExecuteSettlement,
         canManageJoinRequests: checkCanManageJoinRequests,
         canSendReminder: checkCanSendReminder,
+        signOut,
       }}
     >
       {children}

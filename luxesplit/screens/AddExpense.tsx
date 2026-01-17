@@ -3,8 +3,8 @@ import React, { useState } from 'react';
 import { useApp } from '../store';
 import { SubHeading } from '../components/Typography';
 import { Button } from '../components/Button';
-import { Check, Sparkles, Loader2, Plus, Minus, AlertCircle } from 'lucide-react';
-import { GoogleGenAI, Type } from "@google/genai";
+import { Check, Sparkles, Loader2, Plus, Minus, AlertCircle, X, Calendar } from 'lucide-react';
+import { parseSmartExpense } from '../services/smartEntry';
 import { Payment } from '../types';
 
 export const AddExpenseScreen: React.FC = () => {
@@ -16,6 +16,9 @@ export const AddExpenseScreen: React.FC = () => {
   const [isSmartMode, setIsSmartMode] = useState(false);
   const [smartInput, setSmartInput] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
+  
+  // Date state - defaults to today
+  const [expenseDate, setExpenseDate] = useState<string>(new Date().toISOString().split('T')[0]);
 
   const targetAmount = parseFloat(amount) || 0;
   const totalPaid = payments.reduce((sum, p) => sum + p.amount, 0);
@@ -44,39 +47,22 @@ export const AddExpenseScreen: React.FC = () => {
     ));
   };
 
+  const [smartError, setSmartError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
   const handleSmartEntry = async () => {
     if (!smartInput) return;
     setIsProcessing(true);
+    setSmartError(null);
+    
     try {
-      const ai = new GoogleGenAI({ apiKey: import.meta.env.VITE_GEMINI_API_KEY });
-      const response = await ai.models.generateContent({
-        model: "gemini-2.0-flash",
-        contents: `Analyze this expense: "${smartInput}". Members are: ${members.map(m => m.name).join(', ')}.`,
-        config: {
-          responseMimeType: "application/json",
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              amount: { type: Type.NUMBER },
-              description: { type: Type.STRING },
-              payers: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING },
-                    amount: { type: Type.NUMBER }
-                  }
-                }
-              },
-              beneficiaryNames: { type: Type.ARRAY, items: { type: Type.STRING } }
-            },
-            required: ["amount", "description", "payers", "beneficiaryNames"]
-          }
-        }
-      });
-
-      const data = JSON.parse(response.text || '{}');
+      // Use secure Firebase Function for AI parsing
+      const data = await parseSmartExpense(
+        smartInput,
+        members.map(m => m.name)
+      );
+      
+      // Apply parsed data to form
       if (data.amount) setAmount(data.amount.toString());
       if (data.description) setDescription(data.description);
 
@@ -106,6 +92,7 @@ export const AddExpenseScreen: React.FC = () => {
       setIsSmartMode(false);
     } catch (error) {
       console.error("Smart Entry failed", error);
+      setSmartError(error instanceof Error ? error.message : 'Failed to process. Please try manually.');
     } finally {
       setIsProcessing(false);
     }
@@ -113,15 +100,22 @@ export const AddExpenseScreen: React.FC = () => {
 
   const handleSubmit = async () => {
     if (!isValid || !activeRoom) return;
-    await addExpense({
+    setSubmitError(null);
+    
+    const result = await addExpense({
       roomId: activeRoom.id,
       itemName: description,
       totalAmount: targetAmount,
-      date: new Date().toISOString(),
+      date: new Date(expenseDate).toISOString(),
       payments,
       beneficiaries
     });
-    setCurrentScreen('dashboard');
+    
+    if (result.success) {
+      setCurrentScreen('dashboard');
+    } else {
+      setSubmitError(result.error || 'Failed to add expense');
+    }
   };
 
   const getMemberName = (id: string) => members.find(m => m.id === id)?.name || 'Unknown';
@@ -141,6 +135,22 @@ export const AddExpenseScreen: React.FC = () => {
 
       {isSmartMode ? (
         <div className="space-y-4 bg-[#141414] p-6 rounded-2xl border border-[#D4AF37]/30 gold-glow animate-in zoom-in-95 duration-300">
+          {/* Header with back button */}
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-[#D4AF37] uppercase tracking-widest font-semibold">Smart Entry Mode</span>
+            <button
+              onClick={() => {
+                setIsSmartMode(false);
+                setSmartInput('');
+                setSmartError(null);
+              }}
+              className="flex items-center gap-1 px-3 py-1.5 rounded-full border border-white/10 text-neutral-400 hover:text-white hover:border-white/30 transition-all"
+            >
+              <X size={14} />
+              <span className="text-xs">Cancel</span>
+            </button>
+          </div>
+          
           <textarea
             className="w-full bg-transparent border-none text-white text-lg font-medium focus:ring-0 placeholder:text-neutral-700 p-0 resize-none h-24"
             placeholder="e.g. Alex paid 4500 for rent, split between Alex, Sam and Jordan..."
@@ -148,9 +158,20 @@ export const AddExpenseScreen: React.FC = () => {
             onChange={(e) => setSmartInput(e.target.value)}
             autoFocus
           />
-          <Button onClick={handleSmartEntry} disabled={isProcessing || !smartInput}>
-            {isProcessing ? <Loader2 size={20} className="animate-spin" /> : "Analyze & Populate"}
-          </Button>
+          
+          {/* Error message */}
+          {smartError && (
+            <div className="flex items-center gap-2 text-red-400 text-xs bg-red-500/10 p-3 rounded-lg">
+              <AlertCircle size={14} />
+              <span>{smartError}</span>
+            </div>
+          )}
+          
+          <div className="flex gap-3">
+            <Button onClick={handleSmartEntry} disabled={isProcessing || !smartInput} className="flex-1">
+              {isProcessing ? <Loader2 size={20} className="animate-spin" /> : "Analyze & Populate"}
+            </Button>
+          </div>
         </div>
       ) : (
         <>
@@ -171,11 +192,33 @@ export const AddExpenseScreen: React.FC = () => {
               <div className="flex items-center gap-2">
                 <span className="text-3xl font-bold text-[#D4AF37]">₹</span>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="decimal"
                   placeholder="0"
                   className="w-full bg-transparent border-none text-white text-4xl font-bold focus:ring-0 placeholder:text-neutral-800 p-0"
                   value={amount}
-                  onChange={(e) => setAmount(e.target.value)}
+                  onChange={(e) => {
+                    // Only allow numbers and decimal point
+                    const value = e.target.value.replace(/[^0-9.]/g, '');
+                    // Prevent multiple decimal points
+                    const parts = value.split('.');
+                    if (parts.length > 2) return;
+                    setAmount(value);
+                  }}
+                />
+              </div>
+            </div>
+            <div className="h-[0.5px] bg-white/10"></div>
+            <div className="space-y-1">
+              <label className="text-[10px] text-neutral-500 uppercase tracking-widest font-semibold">Date</label>
+              <div className="flex items-center gap-3">
+                <Calendar size={20} className="text-[#D4AF37]" />
+                <input
+                  type="date"
+                  className="flex-1 bg-transparent border-none text-white text-lg font-medium focus:ring-0 p-0 [color-scheme:dark]"
+                  value={expenseDate}
+                  onChange={(e) => setExpenseDate(e.target.value)}
+                  max={new Date().toISOString().split('T')[0]}
                 />
               </div>
             </div>
@@ -223,10 +266,17 @@ export const AddExpenseScreen: React.FC = () => {
                     <div className="flex items-center gap-2">
                       <span className="text-[#D4AF37]">₹</span>
                       <input
-                        type="number"
+                        type="text"
+                        inputMode="decimal"
                         className="w-24 bg-neutral-900 border border-white/10 rounded-lg px-3 py-2 text-white text-right focus:border-[#D4AF37]/50 focus:outline-none"
                         value={payment.amount || ''}
-                        onChange={(e) => updatePayerAmount(payment.memberId, e.target.value)}
+                        onChange={(e) => {
+                          // Only allow numbers and decimal point
+                          const value = e.target.value.replace(/[^0-9.]/g, '');
+                          const parts = value.split('.');
+                          if (parts.length > 2) return;
+                          updatePayerAmount(payment.memberId, value);
+                        }}
                         placeholder="0"
                       />
                     </div>
@@ -268,10 +318,18 @@ export const AddExpenseScreen: React.FC = () => {
             </div>
             {beneficiaries.length > 0 && targetAmount > 0 && (
               <p className="text-xs text-neutral-500 text-center">
-                Each pays: ₹{(targetAmount / beneficiaries.length).toFixed(2)}
+                Each pays: ₹{Math.round((targetAmount / beneficiaries.length) * 100) / 100}
               </p>
             )}
           </section>
+
+          {/* Submit Error Display */}
+          {submitError && (
+            <div className="flex items-center gap-2 text-red-400 text-xs bg-red-500/10 p-4 rounded-xl border border-red-500/20">
+              <AlertCircle size={16} />
+              <span>{submitError}</span>
+            </div>
+          )}
 
           <Button
             disabled={!isValid || isLoading}

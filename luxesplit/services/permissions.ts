@@ -7,7 +7,48 @@
  */
 
 import { User } from 'firebase/auth';
+import { auth } from '../firebase';
 import { RoomRole, RoomMember, APP_CONFIG, Expense } from '../types';
+
+// ============ SESSION VALIDATION ============
+
+/**
+ * Validate that user session is still active.
+ * This checks that the auth token is not expired and user is authenticated.
+ * Throws error if session is invalid.
+ */
+export const validateSession = async (): Promise<User> => {
+    const user = auth.currentUser;
+    
+    if (!user) {
+        throw new Error('SESSION_EXPIRED: Please sign in again');
+    }
+    
+    try {
+        // Force token refresh to validate session is still active
+        await user.getIdToken(true);
+        return user;
+    } catch (error: any) {
+        // Token refresh failed - session is invalid
+        if (error.code === 'auth/user-token-expired' || 
+            error.code === 'auth/user-disabled' ||
+            error.code === 'auth/user-not-found') {
+            throw new Error('SESSION_EXPIRED: Your session has expired. Please sign in again');
+        }
+        throw error;
+    }
+};
+
+/**
+ * Validate session without throwing - returns null if invalid.
+ */
+export const validateSessionSafe = async (): Promise<User | null> => {
+    try {
+        return await validateSession();
+    } catch {
+        return null;
+    }
+};
 
 // ============ USER VERIFICATION CHECKS ============
 
