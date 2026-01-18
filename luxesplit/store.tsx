@@ -389,7 +389,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setSettlements([]);
       setOptimizedSettlements([]);
     }
-  }, [members, expenses]);
+  }, [members, expenses, confirmations]); // Issue #13 Fix: Add confirmations to dependency array
 
   // Updated: Keep activeMembers in sync with allRoomMembers status
   useEffect(() => {

@@ -51,6 +51,21 @@ export const createRoom = async (name: string): Promise<Room> => {
 
     const isAnon = isAnonymousUser(currentUser);
 
+    // Issue #21 Fix: Check for pending join requests before allowing room creation
+    // This prevents the scenario where a user creates a room while having a pending
+    // join request, which could result in them being in multiple rooms.
+    const allRoomsSnap = await getDocs(collection(db, 'rooms'));
+    for (const roomDoc of allRoomsSnap.docs) {
+        const joinRequestRef = doc(db, 'rooms', roomDoc.id, 'joinRequests', currentUser.uid);
+        const joinRequestSnap = await getDoc(joinRequestRef);
+        if (joinRequestSnap.exists() && joinRequestSnap.data().status === 'PENDING') {
+            throw new Error(
+                'You have a pending join request for another room. ' +
+                'Please wait for it to be processed or cancel it before creating a new room.'
+            );
+        }
+    }
+
     // Check if user already has a room (one room per account)
     const existingRoomsSnap = await getDocs(
         query(collection(db, 'rooms'), where('ownerId', '==', currentUser.uid))
@@ -690,126 +705,137 @@ export const subscribeToPendingJoinRequests = (
 /**
  * Approve a join request (invite-based).
  * Creates room member record with ANONYMOUS_MEMBER or MEMBER role.
+ * 
+ * Issue #1 Fix: Uses Firestore transaction for atomic read-then-write
+ * to prevent race conditions where multiple approvers approve simultaneously.
  */
 export const approveJoinRequest = async (roomId: string, requestId: string): Promise<void> => {
     // Validate session before sensitive operation
     const currentUser = await validateSession();
 
-    // Get request and room data
-    const requestRef = doc(db, 'rooms', roomId, 'joinRequests', requestId);
-    const requestSnap = await getDoc(requestRef);
-    if (!requestSnap.exists()) throw new Error('Join request not found');
+    // Use a transaction for atomic read-then-write to prevent race conditions
+    await runTransaction(db, async (transaction) => {
+        // Get request and room data within transaction
+        const requestRef = doc(db, 'rooms', roomId, 'joinRequests', requestId);
+        const requestSnap = await transaction.get(requestRef);
+        if (!requestSnap.exists()) throw new Error('Join request not found');
 
-    const roomSnap = await getDoc(doc(db, 'rooms', roomId));
-    if (!roomSnap.exists()) throw new Error('Room not found');
+        const roomRef = doc(db, 'rooms', roomId);
+        const roomSnap = await transaction.get(roomRef);
+        if (!roomSnap.exists()) throw new Error('Room not found');
 
-    const requestData = requestSnap.data();
-    const roomData = roomSnap.data();
+        const requestData = requestSnap.data();
+        const roomData = roomSnap.data();
 
-    // Check if current user is the OWNER
-    const currentMember = await getRoomMember(roomId, currentUser.uid);
-    if (!currentMember) throw new Error('Not a member of this room');
-
-    const isOwner = currentMember.role === 'OWNER';
-    const approvedBy = requestData.approvedBy || [];
-
-    // If user already approved, don't duplicate
-    if (approvedBy.includes(currentUser.uid)) {
-        return; // Already voted
-    }
-
-    // Determine if we should finalize approval
-    let shouldFinalize = false;
-
-    if (isOwner) {
-        // Owner decision is final and instant
-        shouldFinalize = true;
-    } else {
-        // Add vote and check quorum
-        const newApprovedBy = [...approvedBy, currentUser.uid];
-
-        // Calculate quorum
-        const memberCount = roomData.memberCount || 1;
-        const quorumPercent = roomData.approvalQuorum || APP_CONFIG.DEFAULT_APPROVAL_QUORUM;
-
-        // Count verified members only for total pool? 
-        // For simplicity: percentage of ALL current members
-        const approvalRate = (newApprovedBy.length / memberCount) * 100;
-
-        if (approvalRate >= quorumPercent) {
-            shouldFinalize = true;
-        } else {
-            // Just record the vote
-            await updateDoc(requestRef, {
-                approvedBy: newApprovedBy,
-                lastActivityAt: Timestamp.now()
-            });
+        // Check if request is already processed (race condition check)
+        if (requestData.status !== 'PENDING') {
+            // Request already processed by another approver - silently return
             return;
         }
-    }
 
-    // Process Final Approval
-    const userId = requestData.userId;
-    const userName = requestData.userName;
-    const isVerified = requestData.isVerified || false;
-    const role: RoomRole = isVerified ? 'MEMBER' : 'ANONYMOUS_MEMBER';
+        // Check if current user is the OWNER
+        const currentMemberRef = doc(db, 'rooms', roomId, 'roomMembers', currentUser.uid);
+        const currentMemberSnap = await transaction.get(currentMemberRef);
+        if (!currentMemberSnap.exists()) throw new Error('Not a member of this room');
+        
+        const currentMemberData = currentMemberSnap.data();
+        const isOwner = currentMemberData.role === 'OWNER';
+        const approvedBy = requestData.approvedBy || [];
 
-    const batch = writeBatch(db);
+        // If user already approved, don't duplicate
+        if (approvedBy.includes(currentUser.uid)) {
+            return; // Already voted
+        }
 
-    // 1. Add or Reactivate roomMember
-    const roomMemberRef = doc(db, 'rooms', roomId, 'roomMembers', userId);
-    const existingMemberSnap = await getDoc(roomMemberRef);
-    let memberId: string;
+        // Determine if we should finalize approval
+        let shouldFinalize = false;
 
-    if (existingMemberSnap.exists()) {
-        // REACTIVATE: User was previously a member (FROZEN)
-        // Re-use their existing memberId to preserve financial history
-        memberId = existingMemberSnap.data().memberId;
-        batch.update(roomMemberRef, {
-            userId, // Crucial for collectionGroup queries
-            name: userName,
-            role,
-            isVerified,
-            joinedAt: Timestamp.now(), // Refresh join date
-            lastActiveAt: Timestamp.now(),
-            leftAt: deleteField() // Remove the "leftAt" timestamp
+        if (isOwner) {
+            // Owner decision is final and instant
+            shouldFinalize = true;
+        } else {
+            // Add vote and check quorum
+            const newApprovedBy = [...approvedBy, currentUser.uid];
+
+            // Calculate quorum
+            const memberCount = roomData.memberCount || 1;
+            const quorumPercent = roomData.approvalQuorum || APP_CONFIG.DEFAULT_APPROVAL_QUORUM;
+
+            // Count verified members only for total pool? 
+            // For simplicity: percentage of ALL current members
+            const approvalRate = (newApprovedBy.length / memberCount) * 100;
+
+            if (approvalRate >= quorumPercent) {
+                shouldFinalize = true;
+            } else {
+                // Just record the vote within the transaction
+                transaction.update(requestRef, {
+                    approvedBy: newApprovedBy,
+                    lastActivityAt: Timestamp.now()
+                });
+                return;
+            }
+        }
+
+        // Process Final Approval (all within transaction)
+        const userId = requestData.userId;
+        const userName = requestData.userName;
+        const isVerified = requestData.isVerified || false;
+        const role: RoomRole = isVerified ? 'MEMBER' : 'ANONYMOUS_MEMBER';
+
+        // 1. Add or Reactivate roomMember
+        const roomMemberRef = doc(db, 'rooms', roomId, 'roomMembers', userId);
+        const existingMemberSnap = await transaction.get(roomMemberRef);
+        let memberId: string;
+
+        if (existingMemberSnap.exists()) {
+            // REACTIVATE: User was previously a member (FROZEN)
+            // Re-use their existing memberId to preserve financial history
+            memberId = existingMemberSnap.data().memberId;
+            transaction.update(roomMemberRef, {
+                userId, // Crucial for collectionGroup queries
+                name: userName,
+                role,
+                isVerified,
+                joinedAt: Timestamp.now(), // Refresh join date
+                lastActiveAt: Timestamp.now(),
+                leftAt: deleteField() // Remove the "leftAt" timestamp
+            });
+        } else {
+            // NEW MEMBER: Create everything from scratch
+            // Create member in legacy members collection first (for reference/traceability)
+            const memberRef = doc(collection(db, 'rooms', roomId, 'members'));
+            memberId = memberRef.id;
+            transaction.set(memberRef, {
+                name: userName,
+                roomId,
+                createdAt: Timestamp.now(),
+                userId
+            });
+
+            transaction.set(roomMemberRef, {
+                userId: userId,
+                memberId: memberId,
+                name: userName,
+                role,
+                isVerified,
+                joinedAt: Timestamp.now(),
+                lastActiveAt: Timestamp.now()
+            });
+        }
+
+        // 2. Update request status
+        transaction.update(requestRef, {
+            status: 'APPROVED',
+            processedAt: Timestamp.now(),
+            approvedBy: arrayUnion(currentUser.uid) // Ensure finalizer is included
         });
-    } else {
-        // NEW MEMBER: Create everything from scratch
-        // Create member in legacy members collection first (for reference/traceability)
-        const memberRef = doc(collection(db, 'rooms', roomId, 'members'));
-        memberId = memberRef.id;
-        batch.set(memberRef, {
-            name: userName,
-            roomId,
-            createdAt: Timestamp.now(),
-            userId
-        });
 
-        batch.set(roomMemberRef, {
-            userId: userId,
-            memberId: memberId,
-            name: userName,
-            role,
-            isVerified,
-            joinedAt: Timestamp.now(),
-            lastActiveAt: Timestamp.now()
+        // 3. Increment member count
+        transaction.update(roomRef, {
+            memberCount: increment(1)
         });
-    }
-
-    // 2. Update request status
-    batch.update(requestRef, {
-        status: 'APPROVED',
-        processedAt: Timestamp.now(),
-        approvedBy: arrayUnion(currentUser.uid) // Ensure finallizer is included
     });
-
-    // 3. Increment member count
-    batch.update(doc(db, 'rooms', roomId), {
-        memberCount: increment(1)
-    });
-
-    await batch.commit();
 };
 
 /**
@@ -906,6 +932,9 @@ export const subscribeToLeaveRequests = (
 /**
  * Approve a leave request (owner only).
  * Removes the member from the room.
+ * 
+ * IMPORTANT: Will reject if member has unsettled obligations (balance != 0)
+ * This prevents data inconsistency where a member leaves with outstanding debts/credits.
  */
 export const approveLeaveRequest = async (roomId: string, requestId: string): Promise<void> => {
     const currentUser = await validateSession();
@@ -926,6 +955,61 @@ export const approveLeaveRequest = async (roomId: string, requestId: string): Pr
     const requestData = requestSnap.data();
     if (requestData.status !== 'PENDING') {
         throw new Error('This request has already been processed');
+    }
+
+    // Issue #6 Fix: Check if member has zero balance before allowing leave
+    // Get all members and expenses to calculate the leaving member's balance
+    const membersSnap = await getDocs(collection(db, 'rooms', roomId, 'members'));
+    const members: Member[] = membersSnap.docs.map(doc => ({
+        id: doc.id,
+        name: doc.data().name,
+        roomId,
+        createdAt: doc.data().createdAt?.toDate()
+    }));
+
+    const expensesSnap = await getDocs(collection(db, 'rooms', roomId, 'expenses'));
+    const expenses: Expense[] = expensesSnap.docs
+        .filter(doc => !doc.data().periodId) // Only active expenses
+        .map(doc => ({
+            id: doc.id,
+            roomId,
+            itemName: doc.data().itemName,
+            totalAmount: doc.data().totalAmount,
+            date: doc.data().date,
+            payments: doc.data().payments || [],
+            beneficiaries: doc.data().beneficiaries || []
+        }));
+
+    // Get confirmations to account for settled amounts
+    const confirmationsSnap = await getDocs(collection(db, 'rooms', roomId, 'settlementConfirmations'));
+    const confirmations: SettlementConfirmation[] = confirmationsSnap.docs.map(doc => {
+        const data = doc.data();
+        return {
+            id: doc.id,
+            roomId,
+            obligationIds: data.obligationIds || [],
+            debtorId: data.debtorId,
+            debtorName: data.debtorName,
+            creditorId: data.creditorId,
+            creditorName: data.creditorName,
+            amount: data.amount,
+            confirmedBy: data.confirmedBy,
+            confirmedAt: data.confirmedAt?.toDate()
+        };
+    });
+
+    const stats = calculateMemberStats(members, expenses, confirmations);
+    const leavingMemberStats = stats.find(s => s.memberId === requestData.memberId);
+
+    // Allow a small tolerance for floating-point rounding (₹1 threshold)
+    const BALANCE_TOLERANCE = 1.0;
+    if (leavingMemberStats && Math.abs(leavingMemberStats.balance) > BALANCE_TOLERANCE) {
+        const balanceType = leavingMemberStats.balance > 0 ? 'is owed' : 'owes';
+        const absBalance = Math.abs(leavingMemberStats.balance).toFixed(2);
+        throw new Error(
+            `Cannot approve leave request: ${requestData.userName} ${balanceType} ₹${absBalance}. ` +
+            `All obligations must be settled before leaving the room.`
+        );
     }
 
     const batch = writeBatch(db);
@@ -1896,7 +1980,44 @@ export const executeSettlement = async (
         createdAt: doc.data().createdAt?.toDate()
     }));
 
-    // Calculate final stats and obligations
+    // Issue #11 Fix: Check for unconfirmed obligations before settlement
+    // Get confirmations to check if all obligations have been confirmed
+    const confirmationsSnap = await getDocs(collection(db, 'rooms', roomId, 'settlementConfirmations'));
+    const confirmations: SettlementConfirmation[] = confirmationsSnap.docs.map(doc => {
+        const data = doc.data();
+        return {
+            id: doc.id,
+            roomId,
+            obligationIds: data.obligationIds || [],
+            debtorId: data.debtorId,
+            debtorName: data.debtorName,
+            creditorId: data.creditorId,
+            creditorName: data.creditorName,
+            amount: data.amount,
+            confirmedBy: data.confirmedBy,
+            confirmedAt: data.confirmedAt?.toDate()
+        };
+    });
+
+    // Calculate stats WITH confirmations to see remaining balances
+    const statsWithConfirmations = calculateMemberStats(members, expenses, confirmations);
+    
+    // Check if any member has remaining balance (unconfirmed obligations)
+    const membersWithBalance = statsWithConfirmations.filter(s => Math.abs(s.balance) > 1.0); // ₹1 tolerance
+    
+    if (membersWithBalance.length > 0) {
+        const unconfirmedDetails = membersWithBalance
+            .map(s => `${s.memberName}: ${s.balance > 0 ? 'owed' : 'owes'} ₹${Math.abs(s.balance).toFixed(2)}`)
+            .join(', ');
+        
+        throw new Error(
+            `Cannot execute settlement: Some obligations are not confirmed. ` +
+            `Unconfirmed balances: ${unconfirmedDetails}. ` +
+            `Please ensure all payments are confirmed by creditors before settlement.`
+        );
+    }
+
+    // Calculate final stats and obligations (without confirmations for snapshot)
     const stats = calculateMemberStats(members, expenses);
     const settlements = calculateSettlements(stats);
 
