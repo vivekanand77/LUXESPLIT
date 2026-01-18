@@ -19,30 +19,26 @@ export const SettlementScreen: React.FC = () => {
     sendReminder,
     currentRoomMember,
     user,
-    activeRoom
+    activeRoom,
+    confirmations // Use global confirmations
   } = useApp();
   const [showConfirm, setShowConfirm] = useState(false);
   const [expandedSettlement, setExpandedSettlement] = useState<number | null>(null);
   const [expandedCreditor, setExpandedCreditor] = useState<string | null>(null);
   const [reminderSent, setReminderSent] = useState<Record<string, boolean>>({});
   const [useOptimized, setUseOptimized] = useState(true);
-  const [confirmations, setConfirmations] = useState<SettlementConfirmation[]>([]);
   const [confirmingPayment, setConfirmingPayment] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'personal' | 'creditor'>('personal'); // Toggle between personal and creditor-centric view
 
-  // Subscribe to settlement confirmations
-  useEffect(() => {
-    if (!activeRoom?.id) return;
-
-    const unsubscribe = subscribeToSettlementConfirmations(activeRoom.id, (newConfirmations) => {
-      setConfirmations(newConfirmations);
-    });
-
-    return () => unsubscribe();
-  }, [activeRoom?.id]);
-
-  // Calculate confirmed amounts map
-  const confirmedAmounts = useMemo(() => calculateConfirmedAmounts(confirmations), [confirmations]);
+  // Calculate confirmed amounts map for UI display purposes (if we still want to show "Confirmed" labels)
+  const confirmedAmountsMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const conf of confirmations) {
+      const key = `${conf.debtorId}_${conf.creditorId}`;
+      map.set(key, (map.get(key) || 0) + conf.amount);
+    }
+    return map;
+  }, [confirmations]);
 
   // Get current user's member ID
   const currentMemberId = currentRoomMember?.memberId;
@@ -75,18 +71,22 @@ export const SettlementScreen: React.FC = () => {
       }
 
       const group = groupMap.get(creditorId)!;
-      const confirmedForPair = confirmedAmounts.get(`${debtorId}_${creditorId}`) || 0;
-      const remaining = Math.max(0, amount - confirmedForPair);
+      const confirmedForPair = confirmedAmountsMap.get(`${debtorId}_${creditorId}`) || 0;
 
-      group.totalOwed += amount;
-      group.confirmedAmount += Math.min(confirmedForPair, amount);
+      // Since 'amount' from store is now 'Net' (gross - confirmed),
+      // the remaining amount is exactly the 'amount' from the store.
+      const remaining = amount;
+      const gross = amount + confirmedForPair;
+
+      group.totalOwed += gross;
+      group.confirmedAmount += confirmedForPair;
       group.remainingAmount += remaining;
 
       group.debtors.push({
         debtorId,
         debtorName,
-        amount,
-        confirmedAmount: Math.min(confirmedForPair, amount),
+        amount: gross, // Show gross amount as what they originally owed
+        confirmedAmount: confirmedForPair,
         remainingAmount: remaining,
         obligations: obligations || [],
         isConfirmed: remaining < 0.01
@@ -94,7 +94,7 @@ export const SettlementScreen: React.FC = () => {
     }
 
     return Array.from(groupMap.values()).sort((a, b) => b.remainingAmount - a.remainingAmount);
-  }, [activeSettlements, confirmedAmounts]);
+  }, [activeSettlements, confirmedAmountsMap]);
 
   // Get groups where current user is the creditor (can confirm payments)
   const myCreditorGroups = creditorGroups.filter(g => g.creditorId === currentMemberId);

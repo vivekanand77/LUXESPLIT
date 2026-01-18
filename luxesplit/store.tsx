@@ -3,7 +3,7 @@ import React, { createContext, useContext, useState, useEffect, useRef, ReactNod
 import {
   Room, Member, Expense, MemberStats, Settlement, RoomMember, Screen,
   JoinRequest, SettlementPeriod, PaymentReminder, LeaveRequest,
-  Toast, ToastType
+  Toast, ToastType, SettlementConfirmation
 } from './types';
 
 // Selected member for profile view
@@ -39,7 +39,8 @@ import {
   createLeaveRequest as createLeaveRequestInFirestore,
   subscribeToLeaveRequests,
   approveLeaveRequest as approveLeaveRequestInFirestore,
-  rejectLeaveRequest as rejectLeaveRequestInFirestore
+  rejectLeaveRequest as rejectLeaveRequestInFirestore,
+  subscribeToSettlementConfirmations
 } from './services/firestore';
 import {
   signInWithGoogle,
@@ -87,6 +88,9 @@ interface AppState {
 
   // Reminders
   reminders: PaymentReminder[];
+
+  // Settlement Confirmations
+  confirmations: SettlementConfirmation[];
 
   // Loading states
   isLoading: boolean;
@@ -164,6 +168,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [pendingLeaveRequests, setPendingLeaveRequests] = useState<LeaveRequest[]>([]);
   const [settlementPeriods, setSettlementPeriods] = useState<SettlementPeriod[]>([]);
   const [reminders, setReminders] = useState<PaymentReminder[]>([]);
+  const [confirmations, setConfirmations] = useState<SettlementConfirmation[]>([]);
   const [toasts, setToasts] = useState<Toast[]>([]);
   const [activeMembers, setActiveMembers] = useState<Member[]>([]);
 
@@ -358,10 +363,24 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     return unsubscribe;
   }, [activeRoom?.id, user?.uid]);
 
-  // Calculate stats whenever members or expenses change
+  // Subscribe to settlement confirmations
+  useEffect(() => {
+    if (!activeRoom) {
+      setConfirmations([]);
+      return;
+    }
+
+    const unsubscribe = subscribeToSettlementConfirmations(activeRoom.id, (newConfirmations) => {
+      setConfirmations(newConfirmations);
+    });
+
+    return unsubscribe;
+  }, [activeRoom?.id]);
+
+  // Calculate stats whenever members, expenses or confirmations change
   useEffect(() => {
     if (members.length > 0) {
-      const stats = calculateMemberStats(members, expenses);
+      const stats = calculateMemberStats(members, expenses, confirmations);
       setMemberStats(stats);
       setSettlements(calculateSettlements(stats));
       setOptimizedSettlements(calculateOptimizedSettlements(stats));
@@ -674,6 +693,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         rejectLeaveRequest,
         sendReminder,
         transferOwnership,
+        confirmations,
         toasts,
         showToast,
         removeToast,

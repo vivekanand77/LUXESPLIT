@@ -308,6 +308,29 @@ service cloud.firestore {
       }
     }
     
+    // ============ COLLECTION GROUP RULES ============
+    
+    // Allow collectionGroup queries for roomMembers (used in subscribeToMemberRooms)
+    match /{path=**}/roomMembers/{memberId} {
+      // Users can only see their own membership document in collectionGroup queries
+      // unless they are authenticated and the query is filtered by their UID
+      allow read: if isAuthenticated() && (
+        memberId == request.auth.uid || 
+        resource.data.userId == request.auth.uid
+      );
+    }
+    
+    // Allow collectionGroup queries for obligations (used in executeSettlement)
+    match /{path=**}/obligations/{obligationId} {
+      allow read: if isAuthenticated() && isRoomMember(getRoomIdFromPath(path));
+      allow create, update: if isAuthenticated() && isRoomOwner(getRoomIdFromPath(path));
+    }
+    
+    // Helper function for collectionGroup paths
+    function getRoomIdFromPath(path) {
+      return path[1]; // /rooms/{roomId}/obligations
+    }
+
     // Global User Rate Limits (for cross-room rate limiting)
     match /userRateLimits/{userId} {
       // Users can only read/write their own rate limits

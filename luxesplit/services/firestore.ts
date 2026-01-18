@@ -386,16 +386,23 @@ export const subscribeToMemberRooms = (
         return () => { };
     }
 
-    // Use collectionGroup to query all roomMembers subcollections across all rooms
-    // where the userId matches the current user and mereka are not FROZEN (left)
+    // Use explicit 'in' query to match the composite index (userId, role) perfectly.
+    // This requires an index on userId ASC, role ASC (which we have).
+    const validRoles: RoomRole[] = ['OWNER', 'MEMBER', 'ANONYMOUS_MEMBER'];
+
     return onSnapshot(
         query(
             collectionGroup(db, 'roomMembers'),
             where('userId', '==', userId),
-            where('role', '!=', 'FROZEN')
+            where('role', 'in', validRoles)
         ),
         async (snapshot) => {
             const roomPromises = snapshot.docs.map(async (memberDoc) => {
+                const data = memberDoc.data();
+
+                // Filter out FROZEN (left) members in code for maximum reliability
+                if (data.role === 'FROZEN') return null;
+
                 const roomRef = memberDoc.ref.parent.parent;
                 if (!roomRef) return null;
 
@@ -759,6 +766,7 @@ export const approveJoinRequest = async (roomId: string, requestId: string): Pro
         // Re-use their existing memberId to preserve financial history
         memberId = existingMemberSnap.data().memberId;
         batch.update(roomMemberRef, {
+            userId, // Crucial for collectionGroup queries
             name: userName,
             role,
             isVerified,
@@ -1605,10 +1613,18 @@ export const generateAllObligations = (
  */
 export const calculateMemberStats = (
     members: Member[],
-    expenses: Expense[]
+    expenses: Expense[],
+    confirmations: SettlementConfirmation[] = []
 ): MemberStats[] => {
     // Generate all obligations from expenses
     const allObligations = generateAllObligations(expenses, members);
+
+    // Calculate confirmed amounts per debtor-creditor pair
+    const confirmedPairs = new Map<string, number>();
+    for (const conf of confirmations) {
+        const key = `${conf.debtorId}_${conf.creditorId}`;
+        confirmedPairs.set(key, (confirmedPairs.get(key) || 0) + conf.amount);
+    }
 
     // Initialize stats for each member
     const statsMap = new Map<string, MemberStats>();
@@ -1627,51 +1643,59 @@ export const calculateMemberStats = (
 
     // Process each expense for totalExpense and totalSpends
     for (const expense of expenses) {
-        // Guard against division by zero if an expense has no beneficiaries
         const count = expense.beneficiaries.length;
         if (count === 0) continue;
 
         const share = expense.totalAmount / count;
 
-        // Add expense share to each beneficiary
         for (const beneficiaryId of expense.beneficiaries) {
             const stats = statsMap.get(beneficiaryId);
-            if (stats) {
-                stats.totalExpense += share;
-            }
+            if (stats) stats.totalExpense += share;
         }
 
-        // Add payment amount to each payer's spends
         for (const payment of expense.payments) {
             const stats = statsMap.get(payment.memberId);
-            if (stats) {
-                stats.totalSpends += payment.amount;
-            }
+            if (stats) stats.totalSpends += payment.amount;
         }
     }
 
-    // Assign obligations to each member
-    for (const obligation of allObligations) {
-        // Add to debtor's "owesTo" list
-        const debtorStats = statsMap.get(obligation.debtorId);
-        if (debtorStats) {
-            debtorStats.owesTo.push(obligation);
+    // Assign and ADJUST obligations based on confirmations
+    // We deep clone obligations so we don't mutate original data structures
+    const processedObligations = allObligations.map(o => ({ ...o }));
+
+    // Sort or track pairs to subtract confirmations from specific obligations
+    // For each debtor-creditor pair, subtract confirmations from their total obligations
+    const pairConfirmationUsage = new Map<string, number>();
+
+    for (const obligation of processedObligations) {
+        const key = `${obligation.debtorId}_${obligation.creditorId}`;
+        const totalConfirmedForPair = confirmedPairs.get(key) || 0;
+        const alreadyUsedForPair = pairConfirmationUsage.get(key) || 0;
+
+        const remainingConfirmation = Math.max(0, totalConfirmedForPair - alreadyUsedForPair);
+
+        if (remainingConfirmation > 0) {
+            const deduction = Math.min(obligation.amount, remainingConfirmation);
+            obligation.amount -= deduction;
+            pairConfirmationUsage.set(key, alreadyUsedForPair + deduction);
         }
 
-        // Add to creditor's "owedBy" list
-        const creditorStats = statsMap.get(obligation.creditorId);
-        if (creditorStats) {
-            creditorStats.owedBy.push(obligation);
+        // Add to debtor's "owesTo" list if there's any amount left
+        if (obligation.amount > 0.01) {
+            const debtorStats = statsMap.get(obligation.debtorId);
+            if (debtorStats) debtorStats.owesTo.push(obligation);
+
+            const creditorStats = statsMap.get(obligation.creditorId);
+            if (creditorStats) creditorStats.owedBy.push(obligation);
         }
     }
 
-    // Calculate final balances from obligations
+    // Calculate final balances from adjusted obligations
     for (const stats of statsMap.values()) {
         const totalOwes = stats.owesTo.reduce((sum, o) => sum + o.amount, 0);
         const totalOwed = stats.owedBy.reduce((sum, o) => sum + o.amount, 0);
         stats.balance = Math.round((totalOwed - totalOwes) * 100) / 100;
 
-        // Round other values
         stats.totalExpense = Math.round(stats.totalExpense * 100) / 100;
         stats.totalSpends = Math.round(stats.totalSpends * 100) / 100;
     }
@@ -2224,8 +2248,8 @@ export const confirmSettlement = async (
 
     // Use a transaction to prevent race conditions (double confirmations)
     const result = await runTransaction(db, async (transaction) => {
-        // Rate limiting: Check cooldown (use memberId for rate limiting key)
-        const rateLimitRef = doc(db, 'rooms', roomId, 'rateLimits', `confirm_${creditorMemberId}_${debtorId}`);
+        // Rate limiting: Check cooldown (use UID for rate limiting key to match security rules)
+        const rateLimitRef = doc(db, 'rooms', roomId, 'rateLimits', `confirm_${currentUser.uid}_${debtorId}`);
         const rateLimitSnap = await transaction.get(rateLimitRef);
 
         if (rateLimitSnap.exists()) {
