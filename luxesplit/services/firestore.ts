@@ -18,7 +18,8 @@ import {
     writeBatch,
     serverTimestamp,
     arrayUnion,
-    runTransaction
+    runTransaction,
+    collectionGroup
 } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import {
@@ -86,7 +87,7 @@ export const createRoom = async (name: string): Promise<Room> => {
 
     // Add owner to roomMembers with their member ID
     await setDoc(doc(db, 'rooms', roomRef.id, 'roomMembers', currentUser.uid), {
-        oduserId: currentUser.uid,
+        userId: currentUser.uid,
         memberId: memberRef.id,
         name: ownerName,
         role: 'OWNER' as RoomRole,
@@ -368,8 +369,8 @@ export const subscribeToRooms = (callback: (rooms: Room[]) => void) => {
 
 /**
  * Subscribe to rooms where user is a MEMBER (not owner).
- * This is critical for detecting when a user's join request has been approved.
- * Uses collectionGroup query to find all roomMembers documents for this user.
+ * This is critical for detecting when a user's join request has been approved or if they left.
+ * Uses collectionGroup query for reactive membership tracking across all rooms.
  */
 export const subscribeToMemberRooms = (
     userId: string,
@@ -380,46 +381,51 @@ export const subscribeToMemberRooms = (
         return () => { };
     }
 
-    // Use collectionGroup to query all roomMembers subcollections
+    // Use collectionGroup to query all roomMembers subcollections across all rooms
+    // where the userId matches the current user and mereka are not FROZEN (left)
     return onSnapshot(
         query(
-            collection(db, 'rooms')
+            collectionGroup(db, 'roomMembers'),
+            where('userId', '==', userId),
+            where('role', '!=', 'FROZEN')
         ),
-        async (roomsSnapshot) => {
-            const memberRooms: Room[] = [];
+        async (snapshot) => {
+            const roomPromises = snapshot.docs.map(async (memberDoc) => {
+                const roomRef = memberDoc.ref.parent.parent;
+                if (!roomRef) return null;
 
-            // Check each room to see if user is a member
-            for (const roomDoc of roomsSnapshot.docs) {
                 try {
-                    const memberDoc = await getDoc(
-                        doc(db, 'rooms', roomDoc.id, 'roomMembers', userId)
-                    );
+                    const roomDoc = await getDoc(roomRef);
+                    if (!roomDoc.exists()) return null;
 
-                    if (memberDoc.exists()) {
-                        const roomData = roomDoc.data();
-                        memberRooms.push({
-                            id: roomDoc.id,
-                            name: roomData.name,
-                            roomCode: roomData.roomCode || 'LEGACY',
-                            memberCount: roomData.memberCount || 0,
-                            isActive: roomData.isActive ?? true,
-                            createdAt: roomData.createdAt?.toDate(),
-                            ownerId: roomData.ownerId,
-                            ownerVerified: roomData.ownerVerified,
-                            requireApproval: roomData.requireApproval,
-                            approvalQuorum: roomData.approvalQuorum
-                        });
-                    }
+                    const roomData = roomDoc.data();
+
+                    // Don't include rooms the user owns here (handled by subscribeToRooms)
+                    if (roomData.ownerId === userId) return null;
+
+                    return {
+                        id: roomRef.id,
+                        name: roomData.name,
+                        roomCode: roomData.roomCode || 'LEGACY',
+                        memberCount: roomData.memberCount || 0,
+                        isActive: roomData.isActive ?? true,
+                        createdAt: roomData.createdAt?.toDate(),
+                        ownerId: roomData.ownerId,
+                        ownerVerified: roomData.ownerVerified,
+                        requireApproval: roomData.requireApproval,
+                        approvalQuorum: roomData.approvalQuorum
+                    } as Room;
                 } catch (error) {
-                    // Permission denied or other error - skip this room
-                    console.debug(`Cannot access room ${roomDoc.id}:`, error);
+                    console.debug(`Cannot access room ${roomRef.id}:`, error);
+                    return null;
                 }
-            }
+            });
 
-            callback(memberRooms);
+            const rooms = (await Promise.all(roomPromises)).filter((r): r is Room => r !== null);
+            callback(rooms);
         },
         (error) => {
-            console.error('Error subscribing to member rooms:', error);
+            console.error('Error in member rooms subscription:', error);
             callback([]);
         }
     );
@@ -439,7 +445,7 @@ export const getRoomMember = async (roomId: string, userId: string): Promise<Roo
 
     const data = docSnap.data();
     return {
-        oduserId: data.oduserId,
+        userId: data.userId,
         memberId: data.memberId,
         name: data.name,
         role: data.role as RoomRole,
@@ -466,8 +472,15 @@ export const subscribeToRoomMember = (
             }
 
             const data = docSnap.data();
+
+            // Treat FROZEN members as non-members for UI purposes
+            if (data.role === 'FROZEN') {
+                callback(null);
+                return;
+            }
+
             callback({
-                oduserId: data.oduserId,
+                userId: data.userId,
                 memberId: data.memberId,
                 name: data.name,
                 role: data.role as RoomRole,
@@ -496,7 +509,7 @@ export const subscribeToAllRoomMembers = (
             const members = snapshot.docs.map(doc => {
                 const data = doc.data();
                 return {
-                    oduserId: data.oduserId,
+                    userId: data.userId,
                     memberId: data.memberId,
                     name: data.name,
                     role: data.role as RoomRole,
@@ -744,7 +757,7 @@ export const approveJoinRequest = async (roomId: string, requestId: string): Pro
     // Add to roomMembers collection
     const roomMemberRef = doc(db, 'rooms', roomId, 'roomMembers', userId);
     batch.set(roomMemberRef, {
-        oduserId: userId,
+        userId: userId,
         memberId: memberRef.id,
         name: userName,
         role,

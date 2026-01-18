@@ -54,7 +54,7 @@ export const SettingsScreen: React.FC = () => {
   };
 
   // Get other room members (not current user) for ownership transfer
-  const otherRoomMembers = allRoomMembers.filter(m => m.oduserId !== user?.uid);
+  const otherRoomMembers = allRoomMembers.filter(m => m.userId !== user?.uid);
 
   const handleTransferOwnership = async () => {
     if (!selectedNewOwner) return;
@@ -311,15 +311,15 @@ export const SettingsScreen: React.FC = () => {
             <div className="space-y-2 max-h-48 overflow-y-auto">
               {otherRoomMembers.map((member) => (
                 <button
-                  key={member.oduserId}
-                  onClick={() => setSelectedNewOwner(member.oduserId)}
-                  className={`w-full p-4 rounded-xl flex items-center justify-between transition-all ${selectedNewOwner === member.oduserId
+                  key={member.userId}
+                  onClick={() => setSelectedNewOwner(member.userId)}
+                  className={`w-full p-4 rounded-xl flex items-center justify-between transition-all ${selectedNewOwner === member.userId
                     ? 'bg-[#D4AF37]/20 border-[#D4AF37]/50 border'
                     : 'bg-white/5 border border-white/5 hover:border-white/20'
                     }`}
                 >
                   <span className="text-white font-medium">{member.name}</span>
-                  {selectedNewOwner === member.oduserId && (
+                  {selectedNewOwner === member.userId && (
                     <Check size={18} className="text-[#D4AF37]" />
                   )}
                 </button>

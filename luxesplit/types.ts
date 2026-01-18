@@ -21,10 +21,10 @@ export type JoinRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'EXPIRED';
 
 /**
  * Room member record with role and verification status.
- * Stored in Firestore: rooms/{roomId}/roomMembers/{oduserId}
+ * Stored in Firestore: rooms/{roomId}/roomMembers/{userId}
  */
 export interface RoomMember {
-  oduserId: string;          // Firebase Auth UID
+  userId: string;            // Firebase Auth UID
   memberId: string;        // Reference to member document in members subcollection
   name: string;
   role: RoomRole;

@@ -183,20 +183,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       return;
     }
 
-    // Subscribe to owned rooms
+    // Subscribe to owned rooms (reactive)
     const unsubscribeOwned = subscribeToRooms((ownedRooms) => {
       setRooms(prev => {
-        const memberRooms = prev.filter(p => p.ownerId !== user.uid);
-        const combined = [...ownedRooms, ...memberRooms];
-
-        // If activeRoom is no longer available, clear it
-        const currentActive = activeRoomRef.current;
-        if (currentActive && !combined.find(r => r.id === currentActive.id)) {
-          setActiveRoom(null);
-          setCurrentScreen('login');
-        }
-
-        return combined;
+        const otherRooms = prev.filter(p => p.ownerId !== user.uid);
+        return [...ownedRooms, ...otherRooms];
       });
 
       // Auto-select if nothing is active
@@ -205,20 +196,11 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     });
 
-    // Subscribe to member rooms
+    // Subscribe to member rooms (reactive via collectionGroup)
     const unsubscribeMember = subscribeToMemberRooms(user.uid, (memberRooms) => {
       setRooms(prev => {
         const owned = prev.filter(p => p.ownerId === user.uid);
-        const combined = [...owned, ...memberRooms];
-
-        // If activeRoom is no longer available, clear it
-        const currentActive = activeRoomRef.current;
-        if (currentActive && !combined.find(r => r.id === currentActive.id)) {
-          setActiveRoom(null);
-          setCurrentScreen('login');
-        }
-
-        return combined;
+        return [...owned, ...memberRooms];
       });
 
       // Auto-select if nothing active
@@ -232,6 +214,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       unsubscribeMember();
     };
   }, [user]);
+
+  // Unified effect to clear activeRoom if it's no longer in our rooms list
+  useEffect(() => {
+    if (activeRoom && rooms.length > 0) {
+      const stillMember = rooms.find(r => r.id === activeRoom.id);
+      if (!stillMember) {
+        console.log('[DEBUG] Active room not in member list, clearing');
+        setActiveRoom(null);
+        setCurrentScreen('login');
+      }
+    } else if (activeRoom && rooms.length === 0 && !isAuthLoading) {
+      console.log('[DEBUG] No rooms available, clearing activeRoom');
+      setActiveRoom(null);
+      setCurrentScreen('login');
+    }
+  }, [rooms, activeRoom?.id, isAuthLoading]);
 
   // Subscribe to members when room is selected
   useEffect(() => {
