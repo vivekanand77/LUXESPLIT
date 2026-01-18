@@ -8,12 +8,12 @@ import { subscribeToSettlementConfirmations, confirmSettlement, calculateConfirm
 import { SettlementConfirmation, CreditorSettlementGroup, DebtorDetail, Settlement } from '../types';
 
 export const SettlementScreen: React.FC = () => {
-  const { 
-    settlements, 
+  const {
+    settlements,
     optimizedSettlements,
-    executeSettlement, 
-    isLoading, 
-    memberStats, 
+    executeSettlement,
+    isLoading,
+    memberStats,
     canExecuteSettlement,
     canSendReminder,
     sendReminder,
@@ -33,11 +33,11 @@ export const SettlementScreen: React.FC = () => {
   // Subscribe to settlement confirmations
   useEffect(() => {
     if (!activeRoom?.id) return;
-    
+
     const unsubscribe = subscribeToSettlementConfirmations(activeRoom.id, (newConfirmations) => {
       setConfirmations(newConfirmations);
     });
-    
+
     return () => unsubscribe();
   }, [activeRoom?.id]);
 
@@ -47,22 +47,22 @@ export const SettlementScreen: React.FC = () => {
   // Get current user's member ID
   const currentMemberId = currentRoomMember?.memberId;
   const currentUserId = user?.uid;
-  
+
   // Use either optimized or full settlements based on toggle
   const activeSettlements = useOptimized ? optimizedSettlements : settlements;
-  
+
   // Filter settlements to only show ones involving the current user
-  const mySettlements = activeSettlements.filter(s => 
+  const mySettlements = activeSettlements.filter(s =>
     s.fromId === currentMemberId || s.toId === currentMemberId
   );
 
   // Create creditor-centric grouping of all settlements
   const creditorGroups = useMemo((): CreditorSettlementGroup[] => {
     const groupMap = new Map<string, CreditorSettlementGroup>();
-    
+
     for (const settlement of activeSettlements) {
       const { toId: creditorId, to: creditorName, fromId: debtorId, from: debtorName, amount, obligations } = settlement;
-      
+
       if (!groupMap.has(creditorId)) {
         groupMap.set(creditorId, {
           creditorId,
@@ -73,15 +73,15 @@ export const SettlementScreen: React.FC = () => {
           debtors: []
         });
       }
-      
+
       const group = groupMap.get(creditorId)!;
       const confirmedForPair = confirmedAmounts.get(`${debtorId}_${creditorId}`) || 0;
       const remaining = Math.max(0, amount - confirmedForPair);
-      
+
       group.totalOwed += amount;
       group.confirmedAmount += Math.min(confirmedForPair, amount);
       group.remainingAmount += remaining;
-      
+
       group.debtors.push({
         debtorId,
         debtorName,
@@ -92,13 +92,13 @@ export const SettlementScreen: React.FC = () => {
         isConfirmed: remaining < 0.01
       });
     }
-    
+
     return Array.from(groupMap.values()).sort((a, b) => b.remainingAmount - a.remainingAmount);
   }, [activeSettlements, confirmedAmounts]);
 
   // Get groups where current user is the creditor (can confirm payments)
   const myCreditorGroups = creditorGroups.filter(g => g.creditorId === currentMemberId);
-  
+
   // Get current user's stats only
   const myStats = memberStats.find(s => s.memberId === currentMemberId);
 
@@ -109,18 +109,18 @@ export const SettlementScreen: React.FC = () => {
 
   const handleSendReminder = async (settlement: Settlement) => {
     if (!settlement.fromId || !settlement.toId) return;
-    
+
     const key = `${settlement.fromId}-${settlement.toId}`;
     if (reminderSent[key]) return;
-    
+
     const obligationIds = settlement.obligations?.map(o => o.id) || [];
     const result = await sendReminder(
-      settlement.fromId, 
+      settlement.fromId,
       settlement.from,
       obligationIds,
       settlement.amount
     );
-    
+
     if (result.success) {
       setReminderSent(prev => ({ ...prev, [key]: true }));
       setTimeout(() => {
@@ -131,10 +131,10 @@ export const SettlementScreen: React.FC = () => {
 
   const handleConfirmPayment = async (debtorId: string, debtorName: string, amount: number, obligationIds: string[]) => {
     if (!activeRoom?.id || !currentMemberId) return;
-    
+
     const key = `${debtorId}_${currentMemberId}`;
     setConfirmingPayment(key);
-    
+
     try {
       await confirmSettlement(
         activeRoom.id,
@@ -153,7 +153,7 @@ export const SettlementScreen: React.FC = () => {
 
   // Check if there are any imbalances for the current user
   const hasImbalances = myStats && Math.abs(myStats.balance) > 0.01;
-  
+
   // Check if user can execute settlement
   const settlementPermission = canExecuteSettlement();
   const userCanSettle = settlementPermission.allowed;
@@ -180,25 +180,17 @@ export const SettlementScreen: React.FC = () => {
       </div>
 
       {/* View Mode Toggle - Personal vs Creditor View */}
-      <div className="flex items-center justify-center gap-2 bg-[#141414] rounded-lg p-1 border border-white/5">
+      <div className="flex p-1 bg-white/5 rounded-2xl border border-white/10 mb-8 animate-scale">
         <button
           onClick={() => setViewMode('personal')}
-          className={`flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium transition-all ${
-            viewMode === 'personal'
-              ? 'bg-white/10 text-white'
-              : 'text-neutral-500 hover:text-neutral-300'
-          }`}
+          className={`flex-1 py-3 px-4 rounded-xl text-xs font-bold uppercase tracking-widest transition-all tap-highlight flex items-center justify-center gap-2 ${viewMode === 'personal' ? 'bg-[#D4AF37] text-black shadow-lg shadow-[#D4AF37]/20 scale-[1.02]' : 'text-neutral-500 hover:text-white'}`}
         >
           <User size={14} />
           My Transfers
         </button>
         <button
           onClick={() => setViewMode('creditor')}
-          className={`flex items-center gap-1.5 px-4 py-2 rounded-md text-xs font-medium transition-all ${
-            viewMode === 'creditor'
-              ? 'bg-white/10 text-white'
-              : 'text-neutral-500 hover:text-neutral-300'
-          }`}
+          className={`flex-1 py-3 px-4 rounded-xl text-xs font-bold uppercase tracking-widest transition-all tap-highlight flex items-center justify-center gap-2 ${viewMode === 'creditor' ? 'bg-[#D4AF37] text-black shadow-lg shadow-[#D4AF37]/20 scale-[1.02]' : 'text-neutral-500 hover:text-white'}`}
         >
           <CircleDollarSign size={14} />
           Confirm Payments
@@ -214,131 +206,129 @@ export const SettlementScreen: React.FC = () => {
             <div className="flex items-center gap-2 bg-[#141414] rounded-lg p-1 border border-white/5">
               <button
                 onClick={() => setUseOptimized(true)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
-                  useOptimized 
-                    ? 'bg-[#D4AF37]/20 text-[#D4AF37]' 
-                    : 'text-neutral-500 hover:text-neutral-300'
-                }`}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${useOptimized
+                  ? 'bg-[#D4AF37]/20 text-[#D4AF37]'
+                  : 'text-neutral-500 hover:text-neutral-300'
+                  }`}
               >
                 <Zap size={12} />
                 Smart
               </button>
               <button
                 onClick={() => setUseOptimized(false)}
-                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${
-                  !useOptimized 
-                  ? 'bg-[#D4AF37]/20 text-[#D4AF37]' 
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-all ${!useOptimized
+                  ? 'bg-[#D4AF37]/20 text-[#D4AF37]'
                   : 'text-neutral-500 hover:text-neutral-300'
-              }`}
-            >
-              <List size={12} />
-              Detailed
-            </button>
+                  }`}
+              >
+                <List size={12} />
+                Detailed
+              </button>
+            </div>
           </div>
-        </div>
-        
-        {/* Show optimization info */}
-        {useOptimized && optimizedSettlements.length < settlements.length && (
-          <div className="px-4 py-2 bg-green-500/10 rounded-lg border border-green-500/20">
-            <p className="text-xs text-green-400">
-              ⚡ Optimized from {settlements.length} to {optimizedSettlements.length} transactions
-            </p>
-          </div>
-        )}
-        
-        {mySettlements.length === 0 ? (
-          <div className="p-8 bg-[#141414] rounded-2xl border border-white/5 text-center">
-            <p className="text-neutral-500">
-              {hasImbalances
-                ? 'Calculating your settlements...'
-                : 'You\'re all settled! 🎉'}
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {mySettlements.map((s, idx) => (
-              <div key={idx} className="bg-[#141414] rounded-2xl border border-white/5 relative overflow-hidden">
-                {/* Main settlement info */}
-                <div className="p-6">
-                  <div className="flex items-center justify-between relative z-10">
-                    <div className="space-y-1">
-                      <p className="text-xs text-neutral-500 uppercase tracking-widest font-bold">From</p>
-                      <p className="text-lg font-semibold text-white">{s.from}</p>
+
+          {/* Show optimization info */}
+          {useOptimized && optimizedSettlements.length < settlements.length && (
+            <div className="px-4 py-2 bg-green-500/10 rounded-lg border border-green-500/20">
+              <p className="text-xs text-green-400">
+                ⚡ Optimized from {settlements.length} to {optimizedSettlements.length} transactions
+              </p>
+            </div>
+          )}
+
+          {mySettlements.length === 0 ? (
+            <div className="p-8 glass rounded-3xl border border-white/10 text-center animate-scale">
+              <SubHeading className="mb-2 text-white">Registry Clear</SubHeading>
+              <p className="text-neutral-500 text-sm">All obligations have been settled. Your registry is immaculate.</p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {mySettlements.map((s, idx) => (
+                <div
+                  key={idx}
+                  className="glass p-6 rounded-3xl border border-white/10 space-y-4 ios-shadow animate-scale"
+                  style={{ animationDelay: `${idx * 100}ms` }}
+                >
+                  {/* Main settlement info */}
+                  <div className="p-6">
+                    <div className="flex items-center justify-between relative z-10">
+                      <div className="space-y-1">
+                        <p className="text-xs text-neutral-500 uppercase tracking-widest font-bold">From</p>
+                        <p className="text-lg font-semibold text-white">{s.from}</p>
+                      </div>
+                      <div className="flex flex-col items-center gap-1 opacity-40">
+                        <ArrowRight size={20} className="text-[#D4AF37]" />
+                        <CurrencyText value={s.amount} hideSymbol className="text-xs text-neutral-500 font-bold" />
+                      </div>
+                      <div className="text-right space-y-1">
+                        <p className="text-xs text-neutral-500 uppercase tracking-widest font-bold">To</p>
+                        <p className="text-lg font-semibold text-white">{s.to}</p>
+                      </div>
                     </div>
-                    <div className="flex flex-col items-center gap-1 opacity-40">
-                      <ArrowRight size={20} className="text-[#D4AF37]" />
-                      <CurrencyText value={s.amount} hideSymbol className="text-xs text-neutral-500 font-bold" />
-                    </div>
-                    <div className="text-right space-y-1">
-                      <p className="text-xs text-neutral-500 uppercase tracking-widest font-bold">To</p>
-                      <p className="text-lg font-semibold text-white">{s.to}</p>
-                    </div>
-                  </div>
-                  <div className="mt-4 flex items-center justify-between pt-4 border-t border-white/5">
-                    <p className="text-sm">Pay <CurrencyText value={s.amount} className="font-bold text-white" /> directly</p>
-                    {/* Reminder button */}
-                    {canSendReminder().allowed && s.fromId && s.toId && (
-                      <button
-                        onClick={() => handleSendReminder(s)}
-                        disabled={reminderSent[`${s.fromId}-${s.toId}`]}
-                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                          reminderSent[`${s.fromId}-${s.toId}`]
+                    <div className="mt-4 flex items-center justify-between pt-4 border-t border-white/5">
+                      <p className="text-sm">Pay <CurrencyText value={s.amount} className="font-bold text-white" /> directly</p>
+                      {/* Reminder button */}
+                      {canSendReminder().allowed && s.fromId && s.toId && (
+                        <button
+                          onClick={() => handleSendReminder(s)}
+                          disabled={reminderSent[`${s.fromId}-${s.toId}`]}
+                          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${reminderSent[`${s.fromId}-${s.toId}`]
                             ? 'bg-green-500/20 text-green-400'
                             : 'bg-[#D4AF37]/10 text-[#D4AF37] hover:bg-[#D4AF37]/20'
-                        }`}
-                      >
-                        {reminderSent[`${s.fromId}-${s.toId}`] ? (
-                          <>
-                            <Check size={12} />
-                            Sent
-                          </>
-                        ) : (
-                          <>
-                            <Bell size={12} />
-                            Remind
-                          </>
-                        )}
-                      </button>
-                    )}
+                            }`}
+                        >
+                          {reminderSent[`${s.fromId}-${s.toId}`] ? (
+                            <>
+                              <Check size={12} />
+                              Sent
+                            </>
+                          ) : (
+                            <>
+                              <Bell size={12} />
+                              Remind
+                            </>
+                          )}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                </div>
 
-                {/* Expandable obligation details */}
-                {s.obligations && s.obligations.length > 0 && (
-                  <>
-                    <button
-                      onClick={() => toggleExpanded(idx)}
-                      className="w-full px-6 py-3 bg-white/5 flex items-center justify-between text-xs text-neutral-400 hover:bg-white/10 transition-colors"
-                    >
-                      <span className="uppercase tracking-widest font-medium">
-                        View breakdown ({s.obligations.length} expense{s.obligations.length > 1 ? 's' : ''})
-                      </span>
-                      {expandedSettlement === idx ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
-                    </button>
-                    
-                    {expandedSettlement === idx && (
-                      <div className="px-6 py-4 bg-black/20 space-y-2 animate-in slide-in-from-top-2 duration-200">
-                        <p className="text-[10px] text-neutral-600 uppercase tracking-widest mb-3">
-                          Obligation Sources
-                        </p>
-                        {s.obligations.map((obligation, oIdx) => (
-                          <div 
-                            key={oIdx} 
-                            className="flex items-center justify-between py-2 px-3 bg-white/5 rounded-lg"
-                          >
-                            <span className="text-sm text-neutral-300">{obligation.expenseDescription}</span>
-                            <CurrencyText value={obligation.amount} className="text-sm font-medium" />
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+                  {/* Expandable obligation details */}
+                  {s.obligations && s.obligations.length > 0 && (
+                    <>
+                      <button
+                        onClick={() => toggleExpanded(idx)}
+                        className="w-full px-6 py-3 bg-white/5 flex items-center justify-between text-xs text-neutral-400 hover:bg-white/10 transition-colors"
+                      >
+                        <span className="uppercase tracking-widest font-medium">
+                          View breakdown ({s.obligations.length} expense{s.obligations.length > 1 ? 's' : ''})
+                        </span>
+                        {expandedSettlement === idx ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                      </button>
+
+                      {expandedSettlement === idx && (
+                        <div className="px-6 py-4 bg-black/20 space-y-2 animate-in slide-in-from-top-2 duration-200">
+                          <p className="text-[10px] text-neutral-600 uppercase tracking-widest mb-3">
+                            Obligation Sources
+                          </p>
+                          {s.obligations.map((obligation, oIdx) => (
+                            <div
+                              key={oIdx}
+                              className="flex items-center justify-between py-2 px-3 bg-white/5 rounded-lg"
+                            >
+                              <span className="text-sm text-neutral-300">{obligation.expenseDescription}</span>
+                              <CurrencyText value={obligation.amount} className="text-sm font-medium" />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
       )}
 
       {/* CREDITOR VIEW - Confirm Payments You're Owed */}
@@ -347,14 +337,14 @@ export const SettlementScreen: React.FC = () => {
           <div className="flex items-center justify-between">
             <SubHeading>Payments Owed to You</SubHeading>
           </div>
-          
+
           {myCreditorGroups.length === 0 || myCreditorGroups.every(g => g.remainingAmount < 0.01) ? (
-            <div className="p-8 bg-[#141414] rounded-2xl border border-white/5 text-center">
+            <div className="p-6 glass rounded-2xl border border-white/10 flex flex-col gap-2 animate-scale">
               <div className="w-12 h-12 mx-auto mb-3 rounded-full bg-green-500/10 flex items-center justify-center">
                 <CheckCircle2 size={24} className="text-green-400" />
               </div>
               <p className="text-neutral-500">
-                {myCreditorGroups.length === 0 
+                {myCreditorGroups.length === 0
                   ? 'No one owes you money right now'
                   : 'All payments confirmed! 🎉'}
               </p>
@@ -376,25 +366,25 @@ export const SettlementScreen: React.FC = () => {
                         </p>
                         {group.confirmedAmount > 0 && (
                           <p className="text-sm text-green-400">
-                            ₹{group.confirmedAmount.toFixed(0)} received
+                            <CurrencyText value={group.confirmedAmount} className="text-green-400" /> received
                           </p>
                         )}
                         {group.remainingAmount > 0.01 && (
                           <p className="text-sm text-yellow-400">
-                            ₹{group.remainingAmount.toFixed(0)} pending
+                            <CurrencyText value={group.remainingAmount} className="text-yellow-400" /> pending
                           </p>
                         )}
                       </div>
                     </div>
                   </div>
-                  
+
                   {/* Individual debtors */}
                   <div className="divide-y divide-white/5">
                     {group.debtors.map((debtor) => {
                       const pairKey = `${debtor.debtorId}_${group.creditorId}`;
                       const isConfirming = confirmingPayment === pairKey;
                       const hasPending = debtor.remainingAmount > 0.01;
-                      
+
                       return (
                         <div key={debtor.debtorId} className="p-4">
                           <div className="flex items-center justify-between">
@@ -409,7 +399,7 @@ export const SettlementScreen: React.FC = () => {
                                 </p>
                               </div>
                             </div>
-                            
+
                             <div className="flex items-center gap-2">
                               {debtor.isConfirmed ? (
                                 <div className="flex items-center gap-1.5 px-3 py-1.5 bg-green-500/20 text-green-400 rounded-lg text-xs font-medium">
@@ -419,8 +409,8 @@ export const SettlementScreen: React.FC = () => {
                               ) : hasPending ? (
                                 <button
                                   onClick={() => handleConfirmPayment(
-                                    debtor.debtorId, 
-                                    debtor.debtorName, 
+                                    debtor.debtorId,
+                                    debtor.debtorName,
                                     debtor.remainingAmount,
                                     debtor.obligations.map(o => o.id)
                                   )}
@@ -432,32 +422,32 @@ export const SettlementScreen: React.FC = () => {
                                   ) : (
                                     <>
                                       <Check size={14} />
-                                      Confirm ₹{debtor.remainingAmount.toFixed(0)}
+                                      Confirm <CurrencyText value={debtor.remainingAmount} className="text-[#D4AF37]" />
                                     </>
                                   )}
                                 </button>
                               ) : null}
                             </div>
                           </div>
-                          
+
                           {/* Show partial confirmation progress */}
                           {debtor.confirmedAmount > 0 && debtor.remainingAmount > 0.01 && (
                             <div className="mt-3 bg-white/5 rounded-lg p-2">
                               <div className="flex justify-between text-xs mb-1">
                                 <span className="text-neutral-500">Payment progress</span>
                                 <span className="text-neutral-400">
-                                  ₹{debtor.confirmedAmount.toFixed(0)} / ₹{debtor.amount.toFixed(0)}
+                                  <CurrencyText value={debtor.confirmedAmount} className="text-neutral-400" /> / <CurrencyText value={debtor.amount} className="text-neutral-400" />
                                 </span>
                               </div>
                               <div className="w-full h-1.5 bg-white/10 rounded-full overflow-hidden">
-                                <div 
+                                <div
                                   className="h-full bg-green-500 rounded-full transition-all"
                                   style={{ width: `${(debtor.confirmedAmount / debtor.amount) * 100}%` }}
                                 />
                               </div>
                             </div>
                           )}
-                          
+
                           {/* Expandable obligation details */}
                           {debtor.obligations.length > 0 && (
                             <>
@@ -466,16 +456,16 @@ export const SettlementScreen: React.FC = () => {
                                 className="w-full mt-3 py-2 flex items-center justify-center gap-1.5 text-xs text-neutral-500 hover:text-neutral-300 transition-colors"
                               >
                                 <span>View {debtor.obligations.length} expense{debtor.obligations.length > 1 ? 's' : ''}</span>
-                                {expandedCreditor === `${group.creditorId}_${debtor.debtorId}` 
-                                  ? <ChevronUp size={14} /> 
+                                {expandedCreditor === `${group.creditorId}_${debtor.debtorId}`
+                                  ? <ChevronUp size={14} />
                                   : <ChevronDown size={14} />}
                               </button>
-                              
+
                               {expandedCreditor === `${group.creditorId}_${debtor.debtorId}` && (
                                 <div className="mt-2 space-y-1.5 animate-in slide-in-from-top-2 duration-200">
                                   {debtor.obligations.map((obligation, oIdx) => (
-                                    <div 
-                                      key={oIdx} 
+                                    <div
+                                      key={oIdx}
                                       className="flex items-center justify-between py-2 px-3 bg-white/5 rounded-lg"
                                     >
                                       <span className="text-sm text-neutral-300">{obligation.expenseDescription}</span>
@@ -511,7 +501,7 @@ export const SettlementScreen: React.FC = () => {
               </div>
               <CurrencyText value={myStats.balance} className="text-lg font-bold" />
             </div>
-            
+
             {/* Show obligation details */}
             {(myStats.owesTo.length > 0 || myStats.owedBy.length > 0) && (
               <div className="px-4 pb-4 space-y-2 border-t border-white/5 pt-3">
@@ -550,7 +540,7 @@ export const SettlementScreen: React.FC = () => {
               <div>
                 <p className="text-sm font-medium text-white">Settlement Restricted</p>
                 <p className="text-xs text-neutral-400 mt-1">
-                  {!isOwner 
+                  {!isOwner
                     ? 'Only room owners can execute settlements. Contact your room owner.'
                     : settlementPermission.reason || 'You do not have permission to execute settlements.'}
                 </p>

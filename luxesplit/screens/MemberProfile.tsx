@@ -3,11 +3,11 @@ import React, { useState } from 'react';
 import { useApp } from '../store';
 import { Heading, SubHeading, CurrencyText } from '../components/Typography';
 import { Button } from '../components/Button';
-import { 
-  ArrowLeft, 
-  TrendingUp, 
-  TrendingDown, 
-  ChevronDown, 
+import {
+  ArrowLeft,
+  TrendingUp,
+  TrendingDown,
+  ChevronDown,
   ChevronUp,
   Receipt,
   ArrowRight
@@ -87,14 +87,14 @@ export const MemberProfileScreen: React.FC<MemberProfileScreenProps> = ({ member
   // Group obligations by expense for drill-down
   const groupObligationsByExpense = (obligations: Obligation[]) => {
     const grouped = new Map<string, { expense: string; obligations: Obligation[] }>();
-    
+
     for (const o of obligations) {
       if (!grouped.has(o.expenseId)) {
         grouped.set(o.expenseId, { expense: o.expenseDescription, obligations: [] });
       }
       grouped.get(o.expenseId)!.obligations.push(o);
     }
-    
+
     return Array.from(grouped.values());
   };
 
@@ -114,7 +114,7 @@ export const MemberProfileScreen: React.FC<MemberProfileScreenProps> = ({ member
     <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500 pb-12">
       {/* Header */}
       <div className="flex items-center gap-4">
-        <button 
+        <button
           onClick={onBack}
           className="w-10 h-10 rounded-full bg-white/5 flex items-center justify-center hover:bg-white/10 transition-colors"
         >
@@ -128,26 +128,26 @@ export const MemberProfileScreen: React.FC<MemberProfileScreenProps> = ({ member
 
       {/* Summary Cards - Display Only, Never Stored */}
       <div className="grid grid-cols-3 gap-3">
-        <div className="p-4 bg-[#141414] rounded-xl border border-white/5">
+        <div className="p-4 glass rounded-2xl border border-white/10 animate-scale">
           <div className="flex items-center gap-2 mb-2">
             <TrendingUp size={14} className="text-green-500" />
-            <span className="text-[9px] text-neutral-500 uppercase tracking-widest">Surplus</span>
+            <span className="text-[9px] text-neutral-500 uppercase tracking-widest font-bold">Surplus</span>
           </div>
           <CurrencyText value={totalSurplus} className="text-lg font-bold text-green-500" />
         </div>
-        
-        <div className="p-4 bg-[#141414] rounded-xl border border-white/5">
+
+        <div className="p-4 glass rounded-2xl border border-white/10 animate-scale [animation-delay:100ms]">
           <div className="flex items-center gap-2 mb-2">
             <TrendingDown size={14} className="text-red-500" />
-            <span className="text-[9px] text-neutral-500 uppercase tracking-widest">Deficit</span>
+            <span className="text-[9px] text-neutral-500 uppercase tracking-widest font-bold">Deficit</span>
           </div>
           <CurrencyText value={totalDeficit} className="text-lg font-bold text-red-500" />
         </div>
-        
-        <div className="p-4 bg-[#141414] rounded-xl border border-[#D4AF37]/20">
+
+        <div className="p-4 glass rounded-2xl border border-[#D4AF37]/20 animate-scale [animation-delay:200ms]">
           <div className="flex items-center gap-2 mb-2">
             <Receipt size={14} className="text-[#D4AF37]" />
-            <span className="text-[9px] text-neutral-500 uppercase tracking-widest">Net</span>
+            <span className="text-[9px] text-neutral-500 uppercase tracking-widest font-bold">Net</span>
           </div>
           <CurrencyText value={netPosition} className="text-lg font-bold" />
         </div>
@@ -203,14 +203,14 @@ export const MemberProfileScreen: React.FC<MemberProfileScreenProps> = ({ member
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
-                      <CurrencyText 
-                        value={group.obligations.reduce((sum, o) => sum + o.amount, 0)} 
-                        className="text-sm font-bold text-green-500" 
+                      <CurrencyText
+                        value={group.obligations.reduce((sum, o) => sum + o.amount, 0)}
+                        className="text-sm font-bold text-green-500"
                       />
                       {expandedObligation === group.expense ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                     </div>
                   </button>
-                  
+
                   {expandedObligation === group.expense && (
                     <div className="px-4 pb-4 space-y-2 bg-black/20">
                       {group.obligations.map((o, idx) => (
@@ -275,14 +275,14 @@ export const MemberProfileScreen: React.FC<MemberProfileScreenProps> = ({ member
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
-                      <CurrencyText 
-                        value={group.obligations.reduce((sum, o) => sum + o.amount, 0)} 
-                        className="text-sm font-bold text-red-500" 
+                      <CurrencyText
+                        value={group.obligations.reduce((sum, o) => sum + o.amount, 0)}
+                        className="text-sm font-bold text-red-500"
                       />
                       {expandedObligation === `deficit_${group.expense}` ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                     </div>
                   </button>
-                  
+
                   {expandedObligation === `deficit_${group.expense}` && (
                     <div className="px-4 pb-4 space-y-2 bg-black/20">
                       {group.obligations.map((o, idx) => (
@@ -310,8 +310,8 @@ export const MemberProfileScreen: React.FC<MemberProfileScreenProps> = ({ member
           <SubHeading>Position Summary</SubHeading>
           <span className="text-[9px] text-neutral-600 uppercase tracking-widest">Computed Live</span>
         </div>
-        
-        <div className="bg-[#141414] rounded-xl border border-white/5 overflow-hidden">
+
+        <div className="glass rounded-2xl border border-white/10 overflow-hidden animate-scale">
           <div className="p-4 flex items-center justify-between border-b border-white/5">
             <span className="text-sm text-neutral-400">Total Given (Surplus)</span>
             <CurrencyText value={totalSurplus} className="text-sm font-bold text-green-500" />

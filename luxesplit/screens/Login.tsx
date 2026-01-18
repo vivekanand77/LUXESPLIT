@@ -125,14 +125,14 @@ export const LoginScreen: React.FC = () => {
                 placeholder="Email address"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full px-4 py-3 bg-[#141414] border border-white/10 rounded-xl text-white placeholder:text-neutral-600 focus:outline-none focus:border-[#D4AF37]/50"
+                className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder:text-neutral-600 focus:outline-none focus:border-[#D4AF37]/50 transition-all font-medium"
               />
               <input
                 type="password"
                 placeholder="Password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full px-4 py-3 bg-[#141414] border border-white/10 rounded-xl text-white placeholder:text-neutral-600 focus:outline-none focus:border-[#D4AF37]/50"
+                className="w-full px-4 py-3 bg-white/5 border border-white/10 rounded-xl text-white placeholder:text-neutral-600 focus:outline-none focus:border-[#D4AF37]/50 transition-all font-medium"
               />
 
               {emailError && (
@@ -219,13 +219,13 @@ export const LoginScreen: React.FC = () => {
               <button
                 key={room.id}
                 onClick={() => handleSelectRoom(room)}
-                className={`w-full p-5 rounded-2xl flex items-center justify-between transition-all bg-[#141414] border border-white/5 hover:border-[#D4AF37]/30 ${room.isActive ? 'border-[#D4AF37]/50 gold-glow' : ''}`}
+                className={`w-full p-6 rounded-3xl flex items-center justify-between transition-all glass border border-white/10 hover:border-[#D4AF37]/30 tap-highlight active:scale-[0.98] animate-scale ${room.isActive ? 'border-[#D4AF37]/50 gold-glow' : ''}`}
               >
                 <div className="text-left">
-                  <p className="text-white font-semibold">{room.name}</p>
-                  <p className="text-xs text-neutral-500 mt-1">{room.memberCount} members</p>
+                  <p className="text-white font-semibold text-lg tracking-tight">{room.name}</p>
+                  <p className="text-xs text-neutral-500 mt-1 uppercase tracking-widest">{room.memberCount} members</p>
                 </div>
-                <div className={`w-2 h-2 rounded-full ${room.isActive ? 'bg-[#D4AF37]' : 'bg-neutral-800'}`}></div>
+                <div className={`w-2.5 h-2.5 rounded-full ${room.isActive ? 'bg-[#D4AF37]' : 'bg-neutral-800'}`}></div>
               </button>
             ))}
           </div>

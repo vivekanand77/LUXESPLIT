@@ -15,7 +15,9 @@ import {
   Copy,
   Check,
   ArrowRightLeft,
-  AlertTriangle
+  AlertTriangle,
+  Loader2,
+  DoorOpen
 } from 'lucide-react';
 import { auth } from '../firebase';
 
@@ -26,14 +28,18 @@ export const SettingsScreen: React.FC = () => {
     currentRoomMember,
     allRoomMembers,
     transferOwnership,
-    setCurrentScreen
+    requestToLeaveRoom,
+    setCurrentScreen,
+    showToast
   } = useApp();
 
-  const [copied, setCopied] = React.useState(false);
   const [showTransferModal, setShowTransferModal] = React.useState(false);
   const [selectedNewOwner, setSelectedNewOwner] = React.useState<string | null>(null);
   const [isTransferring, setIsTransferring] = React.useState(false);
   const [transferError, setTransferError] = React.useState<string | null>(null);
+  const [isRequestingLeave, setIsRequestingLeave] = React.useState(false);
+  const [leaveRequestSent, setLeaveRequestSent] = React.useState(false);
+  const [leaveError, setLeaveError] = React.useState<string | null>(null);
 
   const handleSignOut = async () => {
     await auth.signOut();
@@ -43,8 +49,7 @@ export const SettingsScreen: React.FC = () => {
   const handleCopyRoomId = () => {
     if (activeRoom?.id) {
       navigator.clipboard.writeText(activeRoom.id);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      showToast('Room ID copied to clipboard', 'success');
     }
   };
 
@@ -60,13 +65,32 @@ export const SettingsScreen: React.FC = () => {
     const result = await transferOwnership(selectedNewOwner);
 
     if (result.success) {
+      showToast('Ownership transferred successfully', 'success');
       setShowTransferModal(false);
       setSelectedNewOwner(null);
     } else {
+      showToast(result.error || 'Failed to transfer ownership', 'error');
       setTransferError(result.error || 'Failed to transfer ownership');
     }
 
     setIsTransferring(false);
+  };
+
+  const handleRequestToLeave = async () => {
+    setIsRequestingLeave(true);
+    setLeaveError(null);
+
+    try {
+      await requestToLeaveRoom();
+      showToast('Leave request submitted to owner', 'success');
+      setLeaveRequestSent(true);
+    } catch (error: any) {
+      console.error('Leave request failed:', error);
+      showToast(error.message || 'Failed to submit leave request', 'error');
+      setLeaveError(error.message || 'Failed to submit leave request');
+    } finally {
+      setIsRequestingLeave(false);
+    }
   };
 
   const isOwner = currentRoomMember?.role === 'OWNER';
@@ -104,8 +128,8 @@ export const SettingsScreen: React.FC = () => {
                 </span>
                 {currentRoomMember && (
                   <span className={`text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wider font-bold ${currentRoomMember.role === 'OWNER'
-                      ? 'bg-[#D4AF37]/20 text-[#D4AF37]'
-                      : 'bg-white/10 text-neutral-400'
+                    ? 'bg-[#D4AF37]/20 text-[#D4AF37]'
+                    : 'bg-white/10 text-neutral-400'
                     }`}>
                     {currentRoomMember.role.replace('_', ' ')}
                   </span>
@@ -165,12 +189,11 @@ export const SettingsScreen: React.FC = () => {
                   <button
                     onClick={() => {
                       navigator.clipboard.writeText(activeRoom.roomCode || '');
-                      setCopied(true);
-                      setTimeout(() => setCopied(false), 2000);
+                      showToast('Room code copied', 'success');
                     }}
                     className="px-4 py-2 bg-[#D4AF37]/10 text-[#D4AF37] rounded-lg hover:bg-[#D4AF37]/20 transition-colors text-sm font-medium"
                   >
-                    {copied ? 'Copied!' : 'Copy'}
+                    Copy
                   </button>
                 </div>
               </div>
@@ -183,14 +206,10 @@ export const SettingsScreen: React.FC = () => {
                 className="w-full p-4 flex items-center justify-between hover:bg-white/5 transition-colors"
               >
                 <div className="flex items-center gap-3">
-                  {copied ? (
-                    <Check size={18} className="text-green-500" />
-                  ) : (
-                    <Copy size={18} className="text-neutral-500" />
-                  )}
+                  <Copy size={18} className="text-neutral-500" />
                   <div>
                     <span className="text-sm text-white">
-                      {copied ? 'Copied!' : 'Copy Room ID'}
+                      Copy Room ID
                     </span>
                     <p className="text-[10px] text-neutral-600 font-mono mt-0.5">
                       {activeRoom.id}
@@ -217,6 +236,49 @@ export const SettingsScreen: React.FC = () => {
                 </div>
                 <ChevronRight size={16} className="text-neutral-500" />
               </button>
+            )}
+
+            {/* Leave Room Button - Only for non-owners */}
+            {!isOwner && (
+              <div className="border-t border-white/5">
+                {leaveRequestSent ? (
+                  <div className="p-4 flex items-start gap-3 bg-orange-500/5">
+                    <Clock size={18} className="text-orange-500 flex-shrink-0 mt-0.5" />
+                    <div>
+                      <p className="text-sm text-orange-400 font-medium">Leave request pending</p>
+                      <p className="text-xs text-neutral-500 mt-1">
+                        Waiting for room owner to approve your request
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    onClick={handleRequestToLeave}
+                    disabled={isRequestingLeave}
+                    className="w-full p-4 flex items-center justify-between hover:bg-red-500/5 transition-colors disabled:opacity-50"
+                  >
+                    <div className="flex items-center gap-3">
+                      {isRequestingLeave ? (
+                        <Loader2 size={18} className="text-red-500 animate-spin" />
+                      ) : (
+                        <DoorOpen size={18} className="text-red-500" />
+                      )}
+                      <div>
+                        <span className="text-sm text-red-400">Request to Leave Room</span>
+                        <p className="text-[10px] text-neutral-600 mt-0.5">
+                          Requires owner approval
+                        </p>
+                      </div>
+                    </div>
+                    <ChevronRight size={16} className="text-neutral-500" />
+                  </button>
+                )}
+                {leaveError && (
+                  <div className="px-4 pb-4">
+                    <p className="text-xs text-red-400">{leaveError}</p>
+                  </div>
+                )}
+              </div>
             )}
 
             {/* Warning for owner with no other members */}
@@ -252,8 +314,8 @@ export const SettingsScreen: React.FC = () => {
                   key={member.oduserId}
                   onClick={() => setSelectedNewOwner(member.oduserId)}
                   className={`w-full p-4 rounded-xl flex items-center justify-between transition-all ${selectedNewOwner === member.oduserId
-                      ? 'bg-[#D4AF37]/20 border-[#D4AF37]/50 border'
-                      : 'bg-white/5 border border-white/5 hover:border-white/20'
+                    ? 'bg-[#D4AF37]/20 border-[#D4AF37]/50 border'
+                    : 'bg-white/5 border border-white/5 hover:border-white/20'
                     }`}
                 >
                   <span className="text-white font-medium">{member.name}</span>

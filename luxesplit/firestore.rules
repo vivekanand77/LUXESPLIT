@@ -61,7 +61,11 @@ service cloud.firestore {
         );
         
         // Users can add themselves as anonymous members
-        allow create: if isAuthenticated() && memberId == request.auth.uid;
+        // Verified owners can add any user (when approving join requests)
+        allow create: if isAuthenticated() && (
+          memberId == request.auth.uid ||
+          (isRoomOwner(roomId) && isVerified())
+        );
         
         // Only verified owners can update member roles
         allow update: if isAuthenticated() && (
@@ -81,8 +85,12 @@ service cloud.firestore {
         // Only room members can read the member list
         allow read: if isAuthenticated() && isRoomMember(roomId);
         
-        // Only room members can add members
-        allow create: if isAuthenticated() && isRoomMember(roomId);
+        // Room members can add members (legacy support)
+        // Verified owners can add members for approved join requests
+        allow create: if isAuthenticated() && (
+          isRoomMember(roomId) ||
+          (isRoomOwner(roomId) && isVerified())
+        );
         
         // Members can be updated by room participants
         allow update: if isAuthenticated() && isRoomMember(roomId);
@@ -142,23 +150,49 @@ service cloud.firestore {
       
       // Join Requests subcollection
       match /joinRequests/{requestId} {
-        // Room owners can read all join requests (for management)
-        // Room members can read all join requests (for visibility)
-        // Individual users can read their own request
-        // NOTE: For queries (list), we need isRoomMember check since resource.data isn't available
+        // Read access:
+        // - Room members can read all requests (for management/visibility)
+        // - Users can ALWAYS read the document at their own UID path (to check for existing requests)
+        //   This works even when the document doesn't exist (for duplicate checking)
         allow read: if isAuthenticated() && (
           isRoomMember(roomId) ||
-          (resource != null && resource.data.userId == request.auth.uid)
+          requestId == request.auth.uid
         );
         
         // Anyone can create a join request for themselves
+        // The document ID must match their UID
         allow create: if isAuthenticated() && 
+          requestId == request.auth.uid &&
           request.resource.data.userId == request.auth.uid;
         
         // Only verified owners can approve/reject
         allow update: if isAuthenticated() && isRoomOwner(roomId) && isVerified();
         
         // Join requests cannot be deleted
+        allow delete: if false;
+      }
+      
+      // Leave Requests subcollection
+      match /leaveRequests/{requestId} {
+        // Read access:
+        // - Room members can read all leave requests
+        // - Users can read their own request
+        allow read: if isAuthenticated() && (
+          isRoomMember(roomId) ||
+          requestId == request.auth.uid
+        );
+        
+        // Members can create a leave request for themselves
+        // The document ID must match their UID
+        allow create: if isAuthenticated() && 
+          isRoomMember(roomId) &&
+          requestId == request.auth.uid &&
+          request.resource.data.userId == request.auth.uid;
+        
+        // Only verified owners can approve/reject
+        allow update: if isAuthenticated() && isRoomOwner(roomId) && isVerified();
+        
+        // Leave requests cannot be deleted
         allow delete: if false;
       }
       

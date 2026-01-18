@@ -1,6 +1,10 @@
 
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import { Member, Room, Expense, MemberStats, Settlement, Screen, RoomMember, JoinRequest, SettlementPeriod, PaymentReminder } from './types';
+import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
+import {
+  Room, Member, Expense, MemberStats, Settlement, RoomMember, Screen,
+  JoinRequest, SettlementPeriod, PaymentReminder, LeaveRequest,
+  Toast, ToastType
+} from './types';
 
 // Selected member for profile view
 let selectedMemberIdForProfile: string | null = null;
@@ -31,7 +35,11 @@ import {
   createJoinRequestByCode,
   sendPaymentReminder as sendPaymentReminderInFirestore,
   updateMemberVerificationStatus,
-  transferOwnership as transferOwnershipInFirestore
+  transferOwnership as transferOwnershipInFirestore,
+  createLeaveRequest as createLeaveRequestInFirestore,
+  subscribeToLeaveRequests,
+  approveLeaveRequest as approveLeaveRequestInFirestore,
+  rejectLeaveRequest as rejectLeaveRequestInFirestore
 } from './services/firestore';
 import {
   signInWithGoogle,
@@ -70,6 +78,9 @@ interface AppState {
   // Join requests (for owner)
   pendingJoinRequests: JoinRequest[];
 
+  // Leave requests (for owner)
+  pendingLeaveRequests: LeaveRequest[];
+
   // Settlement periods (history)
   settlementPeriods: SettlementPeriod[];
 
@@ -78,6 +89,11 @@ interface AppState {
 
   // Loading states
   isLoading: boolean;
+
+  // Toasts
+  toasts: Toast[];
+  showToast: (message: string, type?: ToastType, duration?: number) => void;
+  removeToast: (id: string) => void;
 
   // Actions
 
@@ -89,6 +105,9 @@ interface AppState {
   approveJoinRequest: (requestId: string) => Promise<void>;
   rejectJoinRequest: (requestId: string) => Promise<void>;
   requestToJoinRoom: (roomCode: string, userName: string) => Promise<void>;
+  requestToLeaveRoom: (reason?: string) => Promise<void>;
+  approveLeaveRequest: (requestId: string) => Promise<void>;
+  rejectLeaveRequest: (requestId: string) => Promise<void>;
   sendReminder: (toUserId: string, toUserName: string, obligationIds: string[], totalAmount: number, message?: string) => Promise<{ success: boolean; error?: string }>;
   transferOwnership: (newOwnerId: string) => Promise<{ success: boolean; error?: string }>;
 
@@ -119,6 +138,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   const [currentScreen, setCurrentScreen] = useState<Screen>(getInitialScreen);
   const [activeRoom, setActiveRoom] = useState<Room | null>(null);
+  const activeRoomRef = useRef<Room | null>(null);
+
+  // Sync ref with state
+  useEffect(() => {
+    activeRoomRef.current = activeRoom;
+  }, [activeRoom]);
 
   // Data
   const [members, setMembers] = useState<Member[]>([]);
@@ -135,8 +160,10 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [currentRoomMember, setCurrentRoomMember] = useState<RoomMember | null>(null);
   const [allRoomMembers, setAllRoomMembers] = useState<RoomMember[]>([]);
   const [pendingJoinRequests, setPendingJoinRequests] = useState<JoinRequest[]>([]);
+  const [pendingLeaveRequests, setPendingLeaveRequests] = useState<LeaveRequest[]>([]);
   const [settlementPeriods, setSettlementPeriods] = useState<SettlementPeriod[]>([]);
   const [reminders, setReminders] = useState<PaymentReminder[]>([]);
+  const [toasts, setToasts] = useState<Toast[]>([]);
 
   // Listen to auth state
   useEffect(() => {
@@ -152,23 +179,52 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   useEffect(() => {
     if (!user) {
       setRooms([]);
+      setActiveRoom(null);
       return;
     }
 
-    const allRooms = new Map<string, Room>();
-
     // Subscribe to owned rooms
     const unsubscribeOwned = subscribeToRooms((ownedRooms) => {
-      // Add/update owned rooms
-      ownedRooms.forEach(room => allRooms.set(room.id, room));
-      setRooms(Array.from(allRooms.values()));
+      setRooms(prev => {
+        const memberRooms = prev.filter(p => p.ownerId !== user.uid);
+        const combined = [...ownedRooms, ...memberRooms];
+
+        // If activeRoom is no longer available, clear it
+        const currentActive = activeRoomRef.current;
+        if (currentActive && !combined.find(r => r.id === currentActive.id)) {
+          setActiveRoom(null);
+          setCurrentScreen('login');
+        }
+
+        return combined;
+      });
+
+      // Auto-select if nothing is active
+      if (ownedRooms.length > 0) {
+        setActiveRoom(prev => prev || ownedRooms[0]);
+      }
     });
 
-    // Subscribe to member rooms (where user is not owner)
+    // Subscribe to member rooms
     const unsubscribeMember = subscribeToMemberRooms(user.uid, (memberRooms) => {
-      // Add/update member rooms
-      memberRooms.forEach(room => allRooms.set(room.id, room));
-      setRooms(Array.from(allRooms.values()));
+      setRooms(prev => {
+        const owned = prev.filter(p => p.ownerId === user.uid);
+        const combined = [...owned, ...memberRooms];
+
+        // If activeRoom is no longer available, clear it
+        const currentActive = activeRoomRef.current;
+        if (currentActive && !combined.find(r => r.id === currentActive.id)) {
+          setActiveRoom(null);
+          setCurrentScreen('login');
+        }
+
+        return combined;
+      });
+
+      // Auto-select if nothing active
+      if (memberRooms.length > 0) {
+        setActiveRoom(prev => prev || memberRooms[0]);
+      }
     });
 
     return () => {
@@ -216,6 +272,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     const unsubscribe = subscribeToRoomMember(activeRoom.id, user.uid, (member) => {
       console.log('[DEBUG] Room member received:', member);
       setCurrentRoomMember(member);
+
+      // If member is null, it means they were removed from the room
+      if (!member && activeRoomRef.current) {
+        console.log('[DEBUG] User removed from room, clearing state');
+        setActiveRoom(null);
+        setCurrentScreen('login');
+        showToast('You have been removed from the room', 'info');
+      }
     });
 
     return unsubscribe;
@@ -245,16 +309,25 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
     if (!activeRoom || !user || currentRoomMember?.role !== 'OWNER') {
       setPendingJoinRequests([]);
+      setPendingLeaveRequests([]);
       return;
     }
 
     console.log('[DEBUG] Subscribing to join requests for room:', activeRoom.id);
-    const unsubscribe = subscribeToPendingJoinRequests(activeRoom.id, (requests) => {
+    const unsubscribeJoin = subscribeToPendingJoinRequests(activeRoom.id, (requests) => {
       console.log('[DEBUG] Join requests received:', requests);
       setPendingJoinRequests(requests);
     });
 
-    return unsubscribe;
+    const unsubscribeLeave = subscribeToLeaveRequests(activeRoom.id, (requests) => {
+      console.log('[DEBUG] Leave requests received:', requests);
+      setPendingLeaveRequests(requests);
+    });
+
+    return () => {
+      unsubscribeJoin();
+      unsubscribeLeave();
+    };
   }, [activeRoom?.id, user?.uid, currentRoomMember?.role]);
 
   // Subscribe to settlement periods
@@ -316,15 +389,24 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   const addExpense = async (expense: Omit<Expense, 'id'>): Promise<{ success: boolean; error?: string }> => {
-    setIsLoading(true);
+    // Generate an optimistic ID
+    const tempId = 'temp-' + Math.random().toString(36).substring(2, 9);
+    const optimisticExpense: Expense = { ...expense, id: tempId, createdAt: new Date() };
+
+    // Save previous state for rollback
+    const previousExpenses = [...expenses];
+    setExpenses(prev => [optimisticExpense, ...prev]);
+
     try {
-      await addExpenseToFirestore(expense);
+      const result = await addExpenseToFirestore(expense);
+      // Replace optimistic expense with real one (if needed, though Firestore subscription should handle this)
+      // For now, we rely on the realtime subscription to replace it, but we can proactively clean up
       return { success: true };
     } catch (error: any) {
       console.error('Failed to add expense:', error);
+      // Rollback
+      setExpenses(previousExpenses);
       return { success: false, error: error.message || 'Failed to add expense' };
-    } finally {
-      setIsLoading(false);
     }
   };
 
@@ -356,18 +438,22 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   /**
-   * Approve a pending join request.
+   * Approve a pending join request (owner instant approval).
    */
   const approveJoinRequest = async (requestId: string) => {
-    if (!activeRoom) return;
+    if (!activeRoom) throw new Error('No active room');
 
-    setIsLoading(true);
+    // Optimistic remove
+    const previousRequests = [...pendingJoinRequests];
+    setPendingJoinRequests(prev => prev.filter(r => r.id !== requestId));
+
     try {
       await approveJoinRequestInFirestore(activeRoom.id, requestId);
     } catch (error) {
       console.error('Failed to approve join request:', error);
-    } finally {
-      setIsLoading(false);
+      // Rollback
+      setPendingJoinRequests(previousRequests);
+      throw error; // Re-throw for UI to handle
     }
   };
 
@@ -375,13 +461,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
    * Reject a pending join request.
    */
   const rejectJoinRequest = async (requestId: string) => {
-    if (!activeRoom) return;
+    if (!activeRoom) throw new Error('No active room');
 
     setIsLoading(true);
     try {
       await rejectJoinRequestInFirestore(activeRoom.id, requestId);
     } catch (error) {
       console.error('Failed to reject join request:', error);
+      throw error; // Re-throw for UI to handle
     } finally {
       setIsLoading(false);
     }
@@ -397,6 +484,57 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     } catch (error) {
       console.error('Failed to create join request:', error);
       throw error; // Re-throw so caller can handle
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  /**
+   * Request to leave the current room (for non-owners).
+   */
+  const requestToLeaveRoom = async (reason?: string) => {
+    if (!activeRoom) throw new Error('No active room');
+
+    setIsLoading(true);
+    try {
+      await createLeaveRequestInFirestore(activeRoom.id, reason);
+    } catch (error) {
+      console.error('Failed to create leave request:', error);
+      throw error;
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  /**
+   * Approve a leave request (owner only).
+   */
+  const approveLeaveRequest = async (requestId: string) => {
+    if (!activeRoom) throw new Error('No active room');
+
+    setIsLoading(true);
+    try {
+      await approveLeaveRequestInFirestore(activeRoom.id, requestId);
+    } catch (error) {
+      console.error('Failed to approve leave request:', error);
+      throw error;
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  /**
+   * Reject a leave request (owner only).
+   */
+  const rejectLeaveRequest = async (requestId: string) => {
+    if (!activeRoom) throw new Error('No active room');
+
+    setIsLoading(true);
+    try {
+      await rejectLeaveRequestInFirestore(activeRoom.id, requestId);
+    } catch (error) {
+      console.error('Failed to reject leave request:', error);
+      throw error;
     } finally {
       setIsLoading(false);
     }
@@ -463,6 +601,24 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const checkCanManageJoinRequests = () => canManageJoinRequests(user, currentRoomMember);
   const checkCanSendReminder = () => canSendReminder(user, currentRoomMember);
 
+  // ============ TOAST ACTIONS ============
+
+  const showToast = (message: string, type: ToastType = 'info', duration: number = 3000) => {
+    const id = Math.random().toString(36).substring(2, 9);
+    const newToast: Toast = { id, message, type, duration };
+    setToasts(prev => [...prev, newToast]);
+
+    if (duration > 0) {
+      setTimeout(() => {
+        removeToast(id);
+      }, duration);
+    }
+  };
+
+  const removeToast = (id: string) => {
+    setToasts(prev => prev.filter(t => t.id !== id));
+  };
+
   const signOut = async () => {
     await signOutFromAuth();
     setActiveRoom(null);
@@ -491,6 +647,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         currentRoomMember,
         allRoomMembers,
         pendingJoinRequests,
+        pendingLeaveRequests,
         settlementPeriods,
         reminders,
         isLoading,
@@ -500,8 +657,14 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         approveJoinRequest,
         rejectJoinRequest,
         requestToJoinRoom,
+        requestToLeaveRoom,
+        approveLeaveRequest,
+        rejectLeaveRequest,
         sendReminder,
         transferOwnership,
+        toasts,
+        showToast,
+        removeToast,
         canExecuteSettlement: checkCanExecuteSettlement,
         canManageJoinRequests: checkCanManageJoinRequests,
         canSendReminder: checkCanSendReminder,

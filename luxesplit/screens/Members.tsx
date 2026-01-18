@@ -2,8 +2,9 @@
 import React, { useState } from 'react';
 import { useApp } from '../store';
 import { SubHeading, CurrencyText } from '../components/Typography';
-import { Link, Copy, CheckCircle, Loader2, Shield, Clock, UserCheck, UserX } from 'lucide-react';
+import { Link, Copy, CheckCircle, Loader2, Shield, Clock, UserCheck, UserX, RefreshCw } from 'lucide-react';
 import { Button } from '../components/Button';
+import { migrateLegacyRoomCode } from '../services/firestore';
 
 export const MembersScreen: React.FC = () => {
   const {
@@ -14,25 +15,52 @@ export const MembersScreen: React.FC = () => {
     pendingJoinRequests,
     approveJoinRequest,
     rejectJoinRequest,
-    isLoading
+    isLoading,
+    setActiveRoom,
+    showToast
   } = useApp();
   const [showRoomCode, setShowRoomCode] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [processingRequest, setProcessingRequest] = useState<string | null>(null);
+  const [processingRequest, setProcessingRequest] = useState<{ id: string; action: 'approve' | 'reject' } | null>(null);
+  const [isMigrating, setIsMigrating] = useState(false);
+  const [migratedCode, setMigratedCode] = useState<string | null>(null);
 
   const isOwner = currentRoomMember?.role === 'OWNER';
+
+  // Get the actual room code (migrated code takes priority)
+  const actualRoomCode = migratedCode || activeRoom?.roomCode;
+  const isLegacyCode = !migratedCode && (!activeRoom?.roomCode || activeRoom.roomCode === 'LEGACY');
 
   const getBalance = (memberId: string) => {
     return memberStats.find(s => s.memberId === memberId)?.balance || 0;
   };
 
-  const handleShowRoomCode = () => {
+  const handleShowRoomCode = async () => {
     setShowRoomCode(true);
+
+    // Auto-migrate if this is a legacy room
+    if (activeRoom && isLegacyCode && isOwner) {
+      setIsMigrating(true);
+      try {
+        const newCode = await migrateLegacyRoomCode(activeRoom.id);
+        setMigratedCode(newCode);
+        // Update the active room with the new code
+        if (activeRoom) {
+          setActiveRoom({ ...activeRoom, roomCode: newCode });
+        }
+      } catch (error: any) {
+        console.error('Failed to migrate room code:', error);
+        showToast(error.message || 'Failed to generate room code', 'error');
+      } finally {
+        setIsMigrating(false);
+      }
+    }
   };
 
   const handleCopyRoomCode = () => {
-    if (activeRoom?.roomCode) {
-      navigator.clipboard.writeText(activeRoom.roomCode);
+    const codeToCopy = actualRoomCode;
+    if (codeToCopy && codeToCopy !== 'LEGACY') {
+      navigator.clipboard.writeText(codeToCopy);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     }
@@ -53,13 +81,14 @@ export const MembersScreen: React.FC = () => {
       </div>
 
       {/* Room Code Display */}
-      {showRoomCode && activeRoom?.roomCode && (
-        <div className="p-4 bg-[#141414] rounded-xl border border-[#D4AF37]/30 space-y-3 animate-in zoom-in-95 duration-200">
+      {showRoomCode && (
+        <div className="p-6 glass rounded-3xl border border-[#D4AF37]/30 space-y-4 animate-scale">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-white">Share Room Code</span>
+            <span className="text-[10px] font-bold text-neutral-500 uppercase tracking-[0.2em]">Share Room Code</span>
             <button
               onClick={handleCopyRoomCode}
-              className="flex items-center gap-2 px-3 py-1.5 bg-[#D4AF37]/20 text-[#D4AF37] rounded-lg text-xs font-medium hover:bg-[#D4AF37]/30 transition-colors"
+              disabled={isMigrating || !actualRoomCode || actualRoomCode === 'LEGACY'}
+              className="flex items-center gap-2 px-3 py-1.5 bg-[#D4AF37]/20 text-[#D4AF37] rounded-lg text-xs font-medium hover:bg-[#D4AF37]/30 transition-all active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
             >
               {copied ? (
                 <>
@@ -74,12 +103,24 @@ export const MembersScreen: React.FC = () => {
               )}
             </button>
           </div>
-          <div className="p-4 bg-black/40 rounded-lg border border-white/5 text-center">
-            <p className="text-3xl font-bold tracking-wider text-[#D4AF37] font-mono">{activeRoom.roomCode}</p>
+          <div className="p-6 bg-white/5 rounded-2xl border border-white/5 text-center shadow-inner">
+            {isMigrating ? (
+              <div className="flex items-center justify-center gap-3">
+                <Loader2 size={24} className="animate-spin text-[#D4AF37]" />
+                <span className="text-neutral-400 font-medium">Generating code...</span>
+              </div>
+            ) : (
+              <p className="text-4xl font-bold tracking-[0.3em] text-[#D4AF37] font-mono">
+                {actualRoomCode || 'LEGACY'}
+              </p>
+            )}
           </div>
-          <p className="text-[10px] text-neutral-600">
-            Share this code with people you want to invite. They can enter it on the Join Room screen.
-          </p>
+          <div className="flex items-center gap-2 px-1">
+            <Clock size={12} className="text-neutral-600" />
+            <p className="text-[10px] text-neutral-600 font-medium">
+              Valid for all entries. Each account is limited to one room.
+            </p>
+          </div>
         </div>
       )}
 
@@ -131,22 +172,24 @@ export const MembersScreen: React.FC = () => {
                     <button
                       onClick={async () => {
                         if (processingRequest) return; // Prevent multiple clicks
-                        setProcessingRequest(request.id);
+                        setProcessingRequest({ id: request.id, action: 'approve' });
                         try {
                           await approveJoinRequest(request.id);
-                        } catch (err) {
+                          showToast('Member approved!', 'success');
+                        } catch (err: any) {
                           console.error('Error approving:', err);
+                          showToast(err.message || 'Failed to approve', 'error');
                         } finally {
                           setProcessingRequest(null);
                         }
                       }}
-                      disabled={processingRequest === request.id || (!isOwner && hasVoted)}
+                      disabled={processingRequest?.id === request.id || (!isOwner && hasVoted)}
                       className={`flex-1 flex items-center justify-center gap-2 px-4 py-2 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${hasVoted && !isOwner
                         ? 'bg-neutral-800 text-neutral-400'
                         : 'bg-green-500/20 text-green-400 hover:bg-green-500/30'
                         }`}
                     >
-                      {processingRequest === request.id ? (
+                      {processingRequest?.id === request.id && processingRequest?.action === 'approve' ? (
                         <Loader2 size={14} className="animate-spin" />
                       ) : (
                         <>
@@ -161,19 +204,21 @@ export const MembersScreen: React.FC = () => {
                 <button
                   onClick={async () => {
                     if (processingRequest) return;
-                    setProcessingRequest(request.id);
+                    setProcessingRequest({ id: request.id, action: 'reject' });
                     try {
                       await rejectJoinRequest(request.id);
-                    } catch (err) {
+                      showToast('Join request rejected', 'warning');
+                    } catch (err: any) {
                       console.error('Error rejecting:', err);
+                      showToast(err.message || 'Failed to reject', 'error');
                     } finally {
                       setProcessingRequest(null);
                     }
                   }}
-                  disabled={processingRequest === request.id}
+                  disabled={processingRequest?.id === request.id}
                   className="flex-1 flex items-center justify-center gap-2 px-4 py-2 bg-red-500/20 text-red-400 rounded-lg hover:bg-red-500/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  {processingRequest === request.id ? (
+                  {processingRequest?.id === request.id && processingRequest?.action === 'reject' ? (
                     <Loader2 size={14} className="animate-spin" />
                   ) : (
                     <>
@@ -198,22 +243,25 @@ export const MembersScreen: React.FC = () => {
             return (
               <div
                 key={member.id}
-                className="w-full p-4 bg-[#141414] rounded-xl flex items-center justify-between border border-white/5"
+                className="w-full p-5 glass rounded-3xl flex items-center justify-between border border-white/10 animate-scale tap-highlight"
               >
                 <div className="flex items-center gap-4">
-                  <div className="w-10 h-10 rounded-full bg-neutral-800 flex items-center justify-center border border-white/10">
-                    <span className="text-xs font-semibold text-neutral-400">
+                  <div className="w-12 h-12 rounded-full bg-white/5 flex items-center justify-center border border-white/10 overflow-hidden shadow-inner">
+                    <span className="text-sm font-bold text-neutral-300">
                       {member.name.substring(0, 1)}
                     </span>
                   </div>
                   <div>
-                    <p className="font-medium text-white">{member.name}</p>
-                    <p className="text-[10px] text-neutral-600 uppercase tracking-wider mt-0.5">Verified Account</p>
+                    <p className="font-semibold text-white tracking-tight">{member.name}</p>
+                    <div className="flex items-center gap-1.5 mt-1">
+                      <Shield size={10} className="text-[#D4AF37]/40" />
+                      <p className="text-[9px] text-neutral-600 uppercase tracking-widest font-bold">Verified Member</p>
+                    </div>
                   </div>
                 </div>
                 <div className="text-right">
-                  <CurrencyText value={balance} className="text-lg" />
-                  <p className="text-[10px] text-neutral-600 uppercase tracking-widest mt-0.5">
+                  <CurrencyText value={balance} className="text-xl font-bold" />
+                  <p className={`text-[9px] uppercase tracking-widest mt-1 font-bold ${balance >= 0 ? 'text-[#D4AF37]/60' : 'text-neutral-700'}`}>
                     {balance >= 0 ? 'Surplus' : 'Deficit'}
                   </p>
                 </div>

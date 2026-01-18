@@ -84,13 +84,13 @@ export const JoinRoomByCodeScreen: React.FC = () => {
                             You'll receive access once it's approved.
                         </p>
                     </div>
-                    <div className="p-4 bg-[#141414] rounded-xl border border-white/5">
-                        <p className="text-xs text-neutral-500 uppercase tracking-widest mb-2">Room Details</p>
-                        <p className="text-lg font-bold">{room?.name}</p>
-                        <p className="text-sm text-neutral-400 mt-1">{room?.memberCount} members</p>
-                        <div className="mt-3 p-2 bg-black/40 rounded-lg">
-                            <p className="text-xs text-neutral-600 uppercase tracking-widest mb-1">Room Code</p>
-                            <p className="text-xl font-bold tracking-wider text-[#D4AF37]">{room?.roomCode}</p>
+                    <div className="p-6 glass rounded-3xl border border-white/5 animate-scale">
+                        <p className="text-[10px] text-neutral-500 uppercase tracking-widest mb-3 font-bold">Room Details</p>
+                        <p className="text-xl font-bold text-white tracking-tight">{room?.name}</p>
+                        <p className="text-sm text-neutral-500 mt-1">{room?.memberCount} members</p>
+                        <div className="mt-6 p-6 bg-white/5 rounded-2xl border border-white/5 shadow-inner">
+                            <p className="text-[10px] text-neutral-600 uppercase tracking-[0.2em] mb-2 font-bold">Room Code</p>
+                            <p className="text-3xl font-bold tracking-[0.3em] text-[#D4AF37] font-mono">{room?.roomCode}</p>
                         </div>
                     </div>
                     <Button variant="secondary" onClick={() => setCurrentScreen('login')}>
@@ -128,7 +128,7 @@ export const JoinRoomByCodeScreen: React.FC = () => {
                             value={roomCode}
                             onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
                             onKeyPress={handleKeyPress}
-                            className="w-full px-4 py-3 bg-[#141414] border border-white/10 rounded-xl text-white text-center text-2xl font-bold tracking-widest uppercase placeholder:text-neutral-600 focus:outline-none focus:border-[#D4AF37]/50 transition-colors"
+                            className="w-full px-4 py-5 glass border border-white/10 rounded-2xl text-white text-center text-3xl font-bold tracking-[0.3em] uppercase placeholder:text-neutral-700 focus:outline-none focus:border-[#D4AF37]/50 transition-all shadow-inner"
                             maxLength={8}
                             autoFocus
                             disabled={!!room}
@@ -151,13 +151,13 @@ export const JoinRoomByCodeScreen: React.FC = () => {
 
                 {/* Room Found */}
                 {room && (
-                    <div className="bg-[#141414] rounded-2xl border border-[#D4AF37]/30 p-6 space-y-4 animate-in fade-in slide-in-from-bottom-4">
+                    <div className="p-4 glass rounded-2xl border border-white/10 animate-scale">
                         <div className="flex items-center gap-2">
                             <CheckCircle size={20} className="text-green-500" />
                             <p className="text-sm text-green-400 font-medium">Room Found!</p>
                         </div>
 
-                        <div>
+                        <div className="mt-4">
                             <p className="text-xs text-neutral-500 uppercase tracking-widest mb-1">Room Name</p>
                             <p className="text-xl font-bold">{room.name}</p>
                         </div>
@@ -167,7 +167,7 @@ export const JoinRoomByCodeScreen: React.FC = () => {
                             <p className="text-sm text-neutral-400">{room.memberCount} members</p>
                         </div>
 
-                        <div className="border-t border-white/5 pt-4">
+                        <div className="border-t border-white/5 pt-4 mt-4">
                             <label className="text-sm text-neutral-400 block mb-2">Your Display Name</label>
                             <input
                                 type="text"

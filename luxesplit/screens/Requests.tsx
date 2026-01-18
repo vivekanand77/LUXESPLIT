@@ -1,32 +1,73 @@
 import React, { useState } from 'react';
 import { useApp } from '../store';
 import { Heading, SubHeading } from '../components/Typography';
-import { UserPlus, Loader2, Shield, Clock, UserCheck, UserX, ArrowLeft } from 'lucide-react';
+import { UserPlus, Loader2, Shield, Clock, UserCheck, UserX, ArrowLeft, DoorOpen } from 'lucide-react';
 
 export const RequestsScreen: React.FC = () => {
     const {
         pendingJoinRequests,
+        pendingLeaveRequests,
         approveJoinRequest,
         rejectJoinRequest,
-        setCurrentScreen
+        approveLeaveRequest,
+        rejectLeaveRequest,
+        setCurrentScreen,
+        showToast
     } = useApp();
-    const [processingRequest, setProcessingRequest] = useState<string | null>(null);
+    // Track which request AND which action is processing (for join requests)
+    const [processingJoinAction, setProcessingJoinAction] = useState<{ requestId: string; action: 'approve' | 'reject' } | null>(null);
+    // Track which leave request is processing
+    const [processingLeaveAction, setProcessingLeaveAction] = useState<{ requestId: string; action: 'approve' | 'reject' } | null>(null);
 
     const handleApprove = async (requestId: string) => {
-        setProcessingRequest(requestId);
+        setProcessingJoinAction({ requestId, action: 'approve' });
         try {
             await approveJoinRequest(requestId);
+            showToast('Member approved successfully', 'success');
+        } catch (error: any) {
+            console.error('Approve failed:', error);
+            showToast(error.message || 'Failed to approve request', 'error');
         } finally {
-            setProcessingRequest(null);
+            setProcessingJoinAction(null);
         }
     };
 
     const handleReject = async (requestId: string) => {
-        setProcessingRequest(requestId);
+        setProcessingJoinAction({ requestId, action: 'reject' });
         try {
             await rejectJoinRequest(requestId);
+            showToast('Join request rejected', 'warning');
+        } catch (error: any) {
+            console.error('Reject failed:', error);
+            showToast(error.message || 'Failed to reject request', 'error');
         } finally {
-            setProcessingRequest(null);
+            setProcessingJoinAction(null);
+        }
+    };
+
+    const handleApproveLeave = async (requestId: string) => {
+        setProcessingLeaveAction({ requestId, action: 'approve' });
+        try {
+            await approveLeaveRequest(requestId);
+            showToast('Member removed from room', 'success');
+        } catch (error: any) {
+            console.error('Approve leave failed:', error);
+            showToast(error.message || 'Failed to approve leave request', 'error');
+        } finally {
+            setProcessingLeaveAction(null);
+        }
+    };
+
+    const handleRejectLeave = async (requestId: string) => {
+        setProcessingLeaveAction({ requestId, action: 'reject' });
+        try {
+            await rejectLeaveRequest(requestId);
+            showToast('Leave request rejected', 'info');
+        } catch (error: any) {
+            console.error('Reject leave failed:', error);
+            showToast(error.message || 'Failed to reject leave request', 'error');
+        } finally {
+            setProcessingLeaveAction(null);
         }
     };
 
@@ -48,17 +89,20 @@ export const RequestsScreen: React.FC = () => {
             {/* Requests List */}
             <section className="space-y-4">
                 {pendingJoinRequests.length === 0 ? (
-                    <div className="p-8 bg-[#141414] rounded-2xl border border-white/5 text-center">
-                        <p className="text-neutral-500">No pending requests at the moment</p>
-                        <p className="text-xs text-neutral-600 mt-2">
-                            Share an invite link to let people request to join
+                    <div className="p-12 glass rounded-3xl border border-white/10 text-center animate-scale">
+                        <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-white/5 flex items-center justify-center border border-white/10 animate-pulse">
+                            <UserCheck size={32} className="text-neutral-700" />
+                        </div>
+                        <SubHeading className="mb-2 text-white">Queue Clear</SubHeading>
+                        <p className="text-neutral-600 text-xs max-w-[200px] mx-auto leading-relaxed">
+                            No pending join requests. Share your room code to invite members.
                         </p>
                     </div>
                 ) : (
                     pendingJoinRequests.map((request) => (
                         <div
                             key={request.id}
-                            className="p-6 bg-[#141414] rounded-2xl border border-orange-500/20 space-y-4"
+                            className="p-6 glass rounded-2xl border border-[#D4AF37]/20 space-y-4 animate-scale"
                         >
                             {/* Request Info */}
                             <div className="flex items-start justify-between">
@@ -110,10 +154,10 @@ export const RequestsScreen: React.FC = () => {
                             <div className="flex gap-3 pt-2">
                                 <button
                                     onClick={() => handleApprove(request.id)}
-                                    disabled={processingRequest === request.id}
+                                    disabled={processingJoinAction?.requestId === request.id}
                                     className="flex-1 flex items-center justify-center gap-2 px-6 py-3 bg-green-500/20 text-green-400 rounded-xl hover:bg-green-500/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-green-500/20 hover:border-green-500/40"
                                 >
-                                    {processingRequest === request.id ? (
+                                    {processingJoinAction?.requestId === request.id && processingJoinAction?.action === 'approve' ? (
                                         <Loader2 size={18} className="animate-spin" />
                                     ) : (
                                         <>
@@ -124,10 +168,10 @@ export const RequestsScreen: React.FC = () => {
                                 </button>
                                 <button
                                     onClick={() => handleReject(request.id)}
-                                    disabled={processingRequest === request.id}
+                                    disabled={processingJoinAction?.requestId === request.id}
                                     className="flex-1 flex items-center justify-center gap-2 px-6 py-3 bg-red-500/20 text-red-400 rounded-xl hover:bg-red-500/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-red-500/20 hover:border-red-500/40"
                                 >
-                                    {processingRequest === request.id ? (
+                                    {processingJoinAction?.requestId === request.id && processingJoinAction?.action === 'reject' ? (
                                         <Loader2 size={18} className="animate-spin" />
                                     ) : (
                                         <>
@@ -150,6 +194,79 @@ export const RequestsScreen: React.FC = () => {
                     ))
                 )}
             </section>
+
+            {/* Leave Requests Section */}
+            {pendingLeaveRequests.length > 0 && (
+                <section className="space-y-4">
+                    <SubHeading>Leave Requests</SubHeading>
+                    <p className="text-xs text-neutral-500">
+                        {pendingLeaveRequests.length} {pendingLeaveRequests.length === 1 ? 'member' : 'members'} want to leave
+                    </p>
+
+                    {pendingLeaveRequests.map((request) => (
+                        <div
+                            key={request.id}
+                            className="p-5 glass rounded-2xl border border-red-500/20 space-y-4 animate-scale"
+                        >
+                            <div className="flex items-center gap-4">
+                                <div className="w-12 h-12 rounded-full bg-red-500/10 border border-red-500/20 flex items-center justify-center">
+                                    <DoorOpen size={20} className="text-red-500" />
+                                </div>
+                                <div>
+                                    <p className="text-white font-medium">{request.userName}</p>
+                                    <div className="flex items-center gap-2 mt-1">
+                                        <Clock size={12} className="text-neutral-600" />
+                                        <span className="text-xs text-neutral-500">
+                                            {request.requestedAt && new Date(request.requestedAt).toLocaleDateString('en-US', {
+                                                month: 'short',
+                                                day: 'numeric'
+                                            })}
+                                        </span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            {request.reason && (
+                                <div className="p-3 bg-black/40 rounded-lg border border-white/5">
+                                    <p className="text-[10px] text-neutral-600 uppercase tracking-widest mb-1">Reason</p>
+                                    <p className="text-xs text-neutral-400">{request.reason}</p>
+                                </div>
+                            )}
+
+                            <div className="flex gap-3">
+                                <button
+                                    onClick={() => handleApproveLeave(request.id)}
+                                    disabled={processingLeaveAction?.requestId === request.id}
+                                    className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-red-500/20 text-red-400 rounded-xl hover:bg-red-500/30 transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-red-500/20"
+                                >
+                                    {processingLeaveAction?.requestId === request.id && processingLeaveAction?.action === 'approve' ? (
+                                        <Loader2 size={16} className="animate-spin" />
+                                    ) : (
+                                        <>
+                                            <UserCheck size={16} />
+                                            <span className="text-sm font-medium">Remove Member</span>
+                                        </>
+                                    )}
+                                </button>
+                                <button
+                                    onClick={() => handleRejectLeave(request.id)}
+                                    disabled={processingLeaveAction?.requestId === request.id}
+                                    className="flex-1 flex items-center justify-center gap-2 px-4 py-2.5 bg-neutral-800 text-neutral-400 rounded-xl hover:bg-neutral-700 transition-colors disabled:opacity-50 disabled:cursor-not-allowed border border-neutral-700"
+                                >
+                                    {processingLeaveAction?.requestId === request.id && processingLeaveAction?.action === 'reject' ? (
+                                        <Loader2 size={16} className="animate-spin" />
+                                    ) : (
+                                        <>
+                                            <UserX size={16} />
+                                            <span className="text-sm font-medium">Keep</span>
+                                        </>
+                                    )}
+                                </button>
+                            </div>
+                        </div>
+                    ))}
+                </section>
+            )}
 
             {/* Back Button */}
             <button

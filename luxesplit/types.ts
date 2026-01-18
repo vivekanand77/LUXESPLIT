@@ -51,6 +51,28 @@ export interface JoinRequest {
   processedAt?: Date;
 }
 
+/**
+ * Leave request status
+ */
+export type LeaveRequestStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+/**
+ * Leave request for members wanting to exit a room.
+ * Requires owner approval before removal.
+ * Stored in Firestore: rooms/{roomId}/leaveRequests/{requestId}
+ */
+export interface LeaveRequest {
+  id: string;
+  userId: string;
+  userName: string;
+  memberId: string;        // Reference to member document
+  requestedAt: Date;
+  status: LeaveRequestStatus;
+  processedBy?: string;    // UID of owner who processed
+  processedAt?: Date;
+  reason?: string;         // Optional reason for leaving
+}
+
 // ============ SETTLEMENT PERIOD TYPES ============
 
 /**
@@ -331,4 +353,15 @@ export const APP_CONFIG = {
 } as const;
 
 export type Screen = 'login' | 'members' | 'add-expense' | 'dashboard' | 'settlement' | 'member-profile' | 'settings' | 'join-room' | 'requests';
+
+// ============ TOAST NOTIFICATION TYPES ============
+
+export type ToastType = 'success' | 'error' | 'info' | 'warning';
+
+export interface Toast {
+  id: string;
+  message: string;
+  type: ToastType;
+  duration?: number;
+}
 

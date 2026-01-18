@@ -24,6 +24,7 @@ import { db, auth } from '../firebase';
 import {
     Room, Member, Expense, MemberStats, Settlement, Payment, Obligation,
     RoomMember, RoomRole, JoinRequest, JoinRequestStatus,
+    LeaveRequest, LeaveRequestStatus,
     SettlementPeriod, MemberSnapshot, ObligationSummary,
     PaymentReminder, APP_CONFIG, SettlementConfirmation
 } from '../types';
@@ -133,6 +134,40 @@ export const generateRoomCode = async (): Promise<string> => {
     }
 
     return code;
+};
+
+/**
+ * Migrate a legacy room by generating a proper room code.
+ * Call this for rooms that show 'LEGACY' as their code.
+ */
+export const migrateLegacyRoomCode = async (roomId: string): Promise<string> => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) throw new Error('Must be authenticated');
+
+    // Verify user is the owner
+    const roomMember = await getRoomMember(roomId, currentUser.uid);
+    if (!roomMember || roomMember.role !== 'OWNER') {
+        throw new Error('Only room owners can migrate room codes');
+    }
+
+    // Check if room already has a valid code
+    const roomDoc = await getDoc(doc(db, 'rooms', roomId));
+    if (!roomDoc.exists()) throw new Error('Room not found');
+
+    const existingCode = roomDoc.data().roomCode;
+    if (existingCode && existingCode !== 'LEGACY') {
+        return existingCode; // Already has a valid code
+    }
+
+    // Generate new code
+    const newCode = await generateRoomCode();
+
+    // Update room with new code
+    await updateDoc(doc(db, 'rooms', roomId), {
+        roomCode: newCode
+    });
+
+    return newCode;
 };
 
 /**
@@ -741,6 +776,155 @@ export const rejectJoinRequest = async (roomId: string, requestId: string): Prom
         status: 'REJECTED' as JoinRequestStatus,
         processedAt: Timestamp.now(),
         rejectedBy: auth.currentUser?.uid
+    });
+};
+
+// ============ LEAVE REQUESTS ============
+
+/**
+ * Create a leave request (for non-owner members).
+ * Owner must approve before the member is removed.
+ */
+export const createLeaveRequest = async (roomId: string, reason?: string): Promise<LeaveRequest> => {
+    const currentUser = await validateSession();
+
+    // Get current member info
+    const roomMember = await getRoomMember(roomId, currentUser.uid);
+    if (!roomMember) {
+        throw new Error('You are not a member of this room');
+    }
+
+    if (roomMember.role === 'OWNER') {
+        throw new Error('Room owners cannot leave. Transfer ownership first.');
+    }
+
+    // Check if already has a pending leave request
+    const existingRequest = await getDoc(
+        doc(db, 'rooms', roomId, 'leaveRequests', currentUser.uid)
+    );
+
+    if (existingRequest.exists() && existingRequest.data().status === 'PENDING') {
+        throw new Error('You already have a pending leave request');
+    }
+
+    const now = Timestamp.now();
+    const requestData = {
+        userId: currentUser.uid,
+        userName: roomMember.name,
+        memberId: roomMember.memberId,
+        requestedAt: now,
+        status: 'PENDING' as LeaveRequestStatus,
+        reason: reason || ''
+    };
+
+    await setDoc(
+        doc(db, 'rooms', roomId, 'leaveRequests', currentUser.uid),
+        requestData
+    );
+
+    return {
+        id: currentUser.uid,
+        ...requestData,
+        requestedAt: now.toDate()
+    };
+};
+
+/**
+ * Get pending leave requests for a room (owner only).
+ */
+export const subscribeToLeaveRequests = (
+    roomId: string,
+    callback: (requests: LeaveRequest[]) => void
+) => {
+    return onSnapshot(
+        query(
+            collection(db, 'rooms', roomId, 'leaveRequests'),
+            where('status', '==', 'PENDING'),
+            orderBy('requestedAt', 'desc')
+        ),
+        (snapshot) => {
+            const requests = snapshot.docs.map(doc => ({
+                id: doc.id,
+                userId: doc.data().userId,
+                userName: doc.data().userName,
+                memberId: doc.data().memberId,
+                requestedAt: doc.data().requestedAt?.toDate(),
+                status: doc.data().status as LeaveRequestStatus,
+                processedBy: doc.data().processedBy,
+                processedAt: doc.data().processedAt?.toDate(),
+                reason: doc.data().reason
+            }));
+            callback(requests);
+        }
+    );
+};
+
+/**
+ * Approve a leave request (owner only).
+ * Removes the member from the room.
+ */
+export const approveLeaveRequest = async (roomId: string, requestId: string): Promise<void> => {
+    const currentUser = await validateSession();
+
+    // Verify caller is owner
+    const callerMember = await getRoomMember(roomId, currentUser.uid);
+    if (!callerMember || callerMember.role !== 'OWNER') {
+        throw new Error('Only room owners can approve leave requests');
+    }
+
+    // Get the leave request
+    const requestRef = doc(db, 'rooms', roomId, 'leaveRequests', requestId);
+    const requestSnap = await getDoc(requestRef);
+    if (!requestSnap.exists()) {
+        throw new Error('Leave request not found');
+    }
+
+    const requestData = requestSnap.data();
+    if (requestData.status !== 'PENDING') {
+        throw new Error('This request has already been processed');
+    }
+
+    const batch = writeBatch(db);
+
+    // 1. Update leave request status
+    batch.update(requestRef, {
+        status: 'APPROVED' as LeaveRequestStatus,
+        processedBy: currentUser.uid,
+        processedAt: Timestamp.now()
+    });
+
+    // 2. Update roomMember role to FROZEN (soft delete)
+    const roomMemberRef = doc(db, 'rooms', roomId, 'roomMembers', requestData.userId);
+    batch.update(roomMemberRef, {
+        role: 'FROZEN' as RoomRole,
+        leftAt: Timestamp.now()
+    });
+
+    // 3. Decrement member count
+    const roomRef = doc(db, 'rooms', roomId);
+    batch.update(roomRef, {
+        memberCount: increment(-1)
+    });
+
+    await batch.commit();
+};
+
+/**
+ * Reject a leave request (owner only).
+ */
+export const rejectLeaveRequest = async (roomId: string, requestId: string): Promise<void> => {
+    const currentUser = await validateSession();
+
+    // Verify caller is owner
+    const callerMember = await getRoomMember(roomId, currentUser.uid);
+    if (!callerMember || callerMember.role !== 'OWNER') {
+        throw new Error('Only room owners can reject leave requests');
+    }
+
+    await updateDoc(doc(db, 'rooms', roomId, 'leaveRequests', requestId), {
+        status: 'REJECTED' as LeaveRequestStatus,
+        processedBy: currentUser.uid,
+        processedAt: Timestamp.now()
     });
 };
 

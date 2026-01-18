@@ -31,11 +31,11 @@ export const DashboardScreen: React.FC = () => {
   return (
     <div className="space-y-10 animate-screen pb-12">
       <div className="grid grid-cols-2 gap-4">
-        <div className="p-6 bg-[#141414] rounded-2xl border border-white/5 flex flex-col gap-2 ios-shadow">
+        <div className="p-6 glass rounded-2xl border border-white/5 flex flex-col gap-2 ios-shadow animate-scale">
           <span className="text-[10px] text-neutral-500 uppercase tracking-widest font-bold">Total Volume</span>
           <Heading className="text-3xl">₹{totalExpense.toLocaleString()}</Heading>
         </div>
-        <div className="p-6 bg-[#141414] rounded-2xl border border-white/5 flex flex-col gap-2 ios-shadow">
+        <div className="p-6 glass rounded-2xl border border-white/5 flex flex-col gap-2 ios-shadow animate-scale [animation-delay:100ms]">
           <span className="text-[10px] text-neutral-500 uppercase tracking-widest font-bold">Position</span>
           <CurrencyText value={userBalance} className="text-3xl" />
         </div>
@@ -46,7 +46,7 @@ export const DashboardScreen: React.FC = () => {
           <SubHeading>Exposure Analytics</SubHeading>
           <span className="text-[10px] text-neutral-600 font-bold uppercase tracking-widest">Active Cycle</span>
         </div>
-        <div className="h-[200px] w-full bg-[#141414] rounded-2xl border border-white/5 p-6 flex items-center justify-center ios-shadow">
+        <div className="h-[200px] w-full glass rounded-3xl border border-white/5 p-6 flex items-center justify-center ios-shadow animate-scale [animation-delay:200ms]">
           {data.length > 0 ? (
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={data} barGap={2}>
@@ -64,6 +64,8 @@ export const DashboardScreen: React.FC = () => {
                     borderRadius: '8px',
                     fontSize: '12px'
                   }}
+                  itemStyle={{ color: '#a3a3a3' }}
+                  labelStyle={{ color: '#ffffff', fontWeight: 'bold' }}
                   formatter={(value: number) => [`₹${value.toFixed(0)}`, '']}
                 />
                 <Bar dataKey="expense" name="Should Pay" radius={[2, 2, 0, 0]} barSize={20} fill="#404040" />
@@ -95,17 +97,21 @@ export const DashboardScreen: React.FC = () => {
           <SubHeading>The Registry</SubHeading>
           <span className="text-[9px] text-neutral-600 uppercase tracking-widest">Tap for details</span>
         </div>
-        <div className="space-y-[1px] bg-white/5 rounded-2xl border border-white/5 overflow-hidden ios-shadow">
+        <div className="space-y-[1px] bg-white/5 rounded-3xl border border-white/10 overflow-hidden ios-shadow animate-scale [animation-delay:300ms]">
           {memberStats.length === 0 ? (
-            <div className="bg-[#141414] p-8 text-center">
-              <p className="text-neutral-600 text-sm">Add members and expenses to see balances</p>
+            <div className="bg-[#141414]/40 p-12 text-center glass animate-scale">
+              <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-white/5 flex items-center justify-center border border-white/10 animate-pulse">
+                <ChevronRight size={32} className="text-neutral-700 rotate-90" />
+              </div>
+              <SubHeading className="mb-2 text-white">Registry Empty</SubHeading>
+              <p className="text-neutral-600 text-xs max-w-[200px] mx-auto leading-relaxed">Add members and record expenses to populate the registry.</p>
             </div>
           ) : (
             memberStats.map((stats) => (
-              <button 
-                key={stats.memberId} 
+              <button
+                key={stats.memberId}
                 onClick={() => handleMemberClick(stats.memberId)}
-                className="w-full bg-[#141414] p-5 flex items-center justify-between transition-colors hover:bg-[#1A1A1A] group"
+                className="w-full bg-[#141414]/40 p-5 flex items-center justify-between transition-all hover:bg-white/5 active:scale-[0.98] tap-highlight group"
               >
                 <div className="text-left">
                   <p className="text-sm font-semibold text-white tracking-tight">{stats.memberName}</p>
@@ -133,15 +139,19 @@ export const DashboardScreen: React.FC = () => {
         <section className="space-y-4">
           <SubHeading>Recent Transactions</SubHeading>
           <div className="space-y-2">
-            {expenses.slice(0, 5).map((expense) => (
-              <div key={expense.id} className="bg-[#141414] p-4 rounded-xl border border-white/5 flex items-center justify-between">
+            {expenses.slice(0, 5).map((expense, idx) => (
+              <div
+                key={expense.id}
+                className="glass p-4 rounded-2xl border border-white/5 flex items-center justify-between animate-scale"
+                style={{ animationDelay: `${400 + (idx * 50)}ms` }}
+              >
                 <div>
                   <p className="text-sm font-medium text-white">{expense.itemName}</p>
                   <p className="text-[10px] text-neutral-600 mt-0.5">
                     {new Date(expense.date).toLocaleDateString()} • {expense.beneficiaries.length} beneficiaries
                   </p>
                 </div>
-                <span className="text-sm font-bold text-white">₹{expense.totalAmount.toLocaleString()}</span>
+                <CurrencyText value={expense.totalAmount} className="text-sm font-bold text-white" />
               </div>
             ))}
           </div>

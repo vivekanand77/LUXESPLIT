@@ -8,7 +8,7 @@ import { parseSmartExpense } from '../services/smartEntry';
 import { Payment } from '../types';
 
 export const AddExpenseScreen: React.FC = () => {
-  const { members, setCurrentScreen, addExpense, activeRoom, isLoading } = useApp();
+  const { members, setCurrentScreen, addExpense, activeRoom, isLoading, showToast } = useApp();
   const [amount, setAmount] = useState<string>('');
   const [description, setDescription] = useState('');
   const [payments, setPayments] = useState<Payment[]>([]);
@@ -16,7 +16,7 @@ export const AddExpenseScreen: React.FC = () => {
   const [isSmartMode, setIsSmartMode] = useState(false);
   const [smartInput, setSmartInput] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
-  
+
   // Date state - defaults to today
   const [expenseDate, setExpenseDate] = useState<string>(new Date().toISOString().split('T')[0]);
 
@@ -33,7 +33,10 @@ export const AddExpenseScreen: React.FC = () => {
 
   const addPayer = (memberId: string) => {
     if (payments.find(p => p.memberId === memberId)) return;
-    setPayments([...payments, { memberId, amount: 0 }]);
+
+    // Auto-fill logic: if this is the first payer added and amount exists, fill it
+    const newAmount = (payments.length === 0 && targetAmount > 0) ? targetAmount : 0;
+    setPayments([...payments, { memberId, amount: newAmount }]);
   };
 
   const removePayer = (memberId: string) => {
@@ -54,14 +57,14 @@ export const AddExpenseScreen: React.FC = () => {
     if (!smartInput) return;
     setIsProcessing(true);
     setSmartError(null);
-    
+
     try {
       // Use secure Firebase Function for AI parsing
       const data = await parseSmartExpense(
         smartInput,
         members.map(m => m.name)
       );
-      
+
       // Apply parsed data to form
       if (data.amount) setAmount(data.amount.toString());
       if (data.description) setDescription(data.description);
@@ -101,7 +104,7 @@ export const AddExpenseScreen: React.FC = () => {
   const handleSubmit = async () => {
     if (!isValid || !activeRoom) return;
     setSubmitError(null);
-    
+
     const result = await addExpense({
       roomId: activeRoom.id,
       itemName: description,
@@ -110,8 +113,9 @@ export const AddExpenseScreen: React.FC = () => {
       payments,
       beneficiaries
     });
-    
+
     if (result.success) {
+      showToast('Expense authorized successfully!', 'success');
       setCurrentScreen('dashboard');
     } else {
       setSubmitError(result.error || 'Failed to add expense');
@@ -150,7 +154,7 @@ export const AddExpenseScreen: React.FC = () => {
               <span className="text-xs">Cancel</span>
             </button>
           </div>
-          
+
           <textarea
             className="w-full bg-transparent border-none text-white text-lg font-medium focus:ring-0 placeholder:text-neutral-700 p-0 resize-none h-24"
             placeholder="e.g. Alex paid 4500 for rent, split between Alex, Sam and Jordan..."
@@ -158,7 +162,7 @@ export const AddExpenseScreen: React.FC = () => {
             onChange={(e) => setSmartInput(e.target.value)}
             autoFocus
           />
-          
+
           {/* Error message */}
           {smartError && (
             <div className="flex items-center gap-2 text-red-400 text-xs bg-red-500/10 p-3 rounded-lg">
@@ -166,7 +170,7 @@ export const AddExpenseScreen: React.FC = () => {
               <span>{smartError}</span>
             </div>
           )}
-          
+
           <div className="flex gap-3">
             <Button onClick={handleSmartEntry} disabled={isProcessing || !smartInput} className="flex-1">
               {isProcessing ? <Loader2 size={20} className="animate-spin" /> : "Analyze & Populate"}
@@ -244,8 +248,8 @@ export const AddExpenseScreen: React.FC = () => {
                     key={member.id}
                     onClick={() => isPayer ? removePayer(member.id) : addPayer(member.id)}
                     className={`px-4 py-2 rounded-full border text-xs font-semibold transition-all ${isPayer
-                        ? 'border-[#D4AF37] text-[#D4AF37] bg-[#D4AF37]/5'
-                        : 'border-white/5 bg-[#141414] text-neutral-500'
+                      ? 'border-[#D4AF37] text-[#D4AF37] bg-[#D4AF37]/5'
+                      : 'border-white/5 bg-[#141414] text-neutral-500'
                       }`}
                   >
                     {isPayer ? <Minus size={12} className="inline mr-1" /> : <Plus size={12} className="inline mr-1" />}
@@ -295,15 +299,32 @@ export const AddExpenseScreen: React.FC = () => {
           </section>
 
           <section className="space-y-4">
-            <SubHeading>Beneficiaries</SubHeading>
+            <div className="flex items-center justify-between">
+              <SubHeading>Beneficiaries</SubHeading>
+              <div className="flex gap-2">
+                <button
+                  onClick={() => setBeneficiaries(members.map(m => m.id))}
+                  className="text-[10px] text-[#D4AF37] uppercase tracking-widest font-bold hover:opacity-70 transition-opacity"
+                >
+                  Everyone
+                </button>
+                <span className="text-neutral-800 text-[10px]">|</span>
+                <button
+                  onClick={() => setBeneficiaries([])}
+                  className="text-[10px] text-neutral-600 uppercase tracking-widest font-bold hover:opacity-70 transition-opacity"
+                >
+                  Clear
+                </button>
+              </div>
+            </div>
             <div className="grid grid-cols-2 gap-3">
               {members.map(member => (
                 <button
                   key={member.id}
                   onClick={() => toggleBeneficiary(member.id)}
                   className={`p-4 rounded-xl border flex items-center gap-3 transition-all ${beneficiaries.includes(member.id)
-                      ? 'border-[#D4AF37]/40 bg-[#D4AF37]/5'
-                      : 'border-white/5 bg-[#141414]'
+                    ? 'border-[#D4AF37]/40 bg-[#D4AF37]/5'
+                    : 'border-white/5 bg-[#141414]'
                     }`}
                 >
                   <div className={`w-5 h-5 rounded flex items-center justify-center transition-colors ${beneficiaries.includes(member.id) ? 'bg-[#D4AF37]' : 'bg-neutral-800 border border-white/5'

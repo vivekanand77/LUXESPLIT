@@ -15,6 +15,20 @@
             ]
         },
         {
+            "collectionGroup": "leaveRequests",
+            "queryScope": "COLLECTION",
+            "fields": [
+                {
+                    "fieldPath": "status",
+                    "order": "ASCENDING"
+                },
+                {
+                    "fieldPath": "requestedAt",
+                    "order": "DESCENDING"
+                }
+            ]
+        },
+        {
             "collectionGroup": "reminders",
             "queryScope": "COLLECTION",
             "fields": [
