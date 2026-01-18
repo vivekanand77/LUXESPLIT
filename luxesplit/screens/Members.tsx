@@ -2,7 +2,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../store';
 import { SubHeading, CurrencyText } from '../components/Typography';
-import { Link, Copy, CheckCircle, Loader2, Shield, Clock, UserCheck, UserX, RefreshCw } from 'lucide-react';
+import { Link, Copy, CheckCircle, Loader2, Shield, Clock, UserCheck, UserX, RefreshCw, Crown } from 'lucide-react';
 import { Button } from '../components/Button';
 import { migrateLegacyRoomCode } from '../services/firestore';
 
@@ -12,6 +12,7 @@ export const MembersScreen: React.FC = () => {
     memberStats,
     activeRoom,
     currentRoomMember,
+    allRoomMembers,
     pendingJoinRequests,
     approveJoinRequest,
     rejectJoinRequest,
@@ -240,28 +241,46 @@ export const MembersScreen: React.FC = () => {
         ) : (
           members.map((member) => {
             const balance = getBalance(member.id);
+            const roomMember = allRoomMembers.find(rm => rm.memberId === member.id);
+            const role = roomMember?.role || 'MEMBER';
+            const isExMember = role === 'FROZEN';
+
+            // Determine role display string
+            let roleDisplay = 'Verified Member';
+            if (role === 'OWNER') roleDisplay = 'Owner';
+            else if (role === 'FROZEN') roleDisplay = 'Ex-Member';
+            else if (role === 'ANONYMOUS_MEMBER') roleDisplay = 'Guest Member';
+
             return (
               <div
                 key={member.id}
-                className="w-full p-5 glass rounded-3xl flex items-center justify-between border border-white/10 animate-scale tap-highlight"
+                className={`w-full p-5 glass rounded-3xl flex items-center justify-between border border-white/10 animate-scale tap-highlight transition-opacity duration-300 ${isExMember ? 'opacity-60' : ''}`}
               >
                 <div className="flex items-center gap-4">
-                  <div className="w-12 h-12 rounded-full bg-white/5 flex items-center justify-center border border-white/10 overflow-hidden shadow-inner">
-                    <span className="text-sm font-bold text-neutral-300">
+                  <div className={`w-12 h-12 rounded-full flex items-center justify-center border border-white/10 overflow-hidden shadow-inner ${isExMember ? 'bg-neutral-900' : 'bg-white/5'}`}>
+                    <span className={`text-sm font-bold ${isExMember ? 'text-neutral-600' : 'text-neutral-300'}`}>
                       {member.name.substring(0, 1)}
                     </span>
                   </div>
                   <div>
-                    <p className="font-semibold text-white tracking-tight">{member.name}</p>
+                    <p className={`font-semibold tracking-tight ${isExMember ? 'text-neutral-500' : 'text-white'}`}>{member.name}</p>
                     <div className="flex items-center gap-1.5 mt-1">
-                      <Shield size={10} className="text-[#D4AF37]/40" />
-                      <p className="text-[9px] text-neutral-600 uppercase tracking-widest font-bold">Verified Member</p>
+                      {role === 'OWNER' ? (
+                        <Crown size={10} className="text-[#D4AF37]" />
+                      ) : isExMember ? (
+                        <UserX size={10} className="text-neutral-600" />
+                      ) : (
+                        <Shield size={10} className="text-[#D4AF37]/40" />
+                      )}
+                      <p className={`text-[9px] uppercase tracking-widest font-bold ${isExMember ? 'text-neutral-700' : 'text-neutral-600'}`}>
+                        {roleDisplay}
+                      </p>
                     </div>
                   </div>
                 </div>
                 <div className="text-right">
-                  <CurrencyText value={balance} className="text-xl font-bold" />
-                  <p className={`text-[9px] uppercase tracking-widest mt-1 font-bold ${balance >= 0 ? 'text-[#D4AF37]/60' : 'text-neutral-700'}`}>
+                  <CurrencyText value={balance} className={`text-xl font-bold ${isExMember ? 'text-neutral-600' : ''}`} />
+                  <p className={`text-[9px] uppercase tracking-widest mt-1 font-bold ${isExMember ? 'text-neutral-800' : (balance >= 0 ? 'text-[#D4AF37]/60' : 'text-neutral-700')}`}>
                     {balance >= 0 ? 'Surplus' : 'Deficit'}
                   </p>
                 </div>

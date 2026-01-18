@@ -153,20 +153,29 @@ service cloud.firestore {
         // Read access:
         // - Room members can read all requests (for management/visibility)
         // - Users can ALWAYS read the document at their own UID path (to check for existing requests)
-        //   This works even when the document doesn't exist (for duplicate checking)
         allow read: if isAuthenticated() && (
           isRoomMember(roomId) ||
           requestId == request.auth.uid
         );
         
         // Anyone can create a join request for themselves
-        // The document ID must match their UID
         allow create: if isAuthenticated() && 
           requestId == request.auth.uid &&
           request.resource.data.userId == request.auth.uid;
         
-        // Only verified owners can approve/reject
-        allow update: if isAuthenticated() && isRoomOwner(roomId) && isVerified();
+        // Update access:
+        allow update: if isAuthenticated() && (
+          // 1. Verified owners can approve/reject
+          (isRoomOwner(roomId) && isVerified()) ||
+          // 2. Applicants can re-submit (reset) their own request
+          // - Must be their own document
+          // - Must NOT be an active member currently
+          // - Must be setting status to PENDING
+          (requestId == request.auth.uid && 
+           !isRoomMember(roomId) && 
+           request.resource.data.status == 'PENDING' &&
+           request.resource.data.userId == request.auth.uid)
+        );
         
         // Join requests cannot be deleted
         allow delete: if false;

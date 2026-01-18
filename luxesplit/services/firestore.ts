@@ -19,7 +19,8 @@ import {
     serverTimestamp,
     arrayUnion,
     runTransaction,
-    collectionGroup
+    collectionGroup,
+    deleteField
 } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import {
@@ -269,22 +270,26 @@ export const createJoinRequestByCode = async (
         if (status === 'PENDING') {
             throw new Error('You already have a pending join request for this room');
         } else if (status === 'APPROVED') {
-            throw new Error('You are already a member of this room');
+            // Only block if they are actually an active member
+            const existingMember = await getRoomMember(room.id, currentUser.uid);
+            if (existingMember && existingMember.role !== 'FROZEN') {
+                throw new Error('You are already an active member of this room');
+            }
+            // If they are frozen or not found, allow them to re-request
         }
     }
 
-    // Check if user is already a member
+    // Check if user is already an active member
     try {
         const existingMember = await getRoomMember(room.id, currentUser.uid);
-        if (existingMember) {
-            throw new Error('You are already a member of this room');
+        if (existingMember && existingMember.role !== 'FROZEN') {
+            throw new Error('You are already an active member of this room');
         }
     } catch (memberCheckError: any) {
         if (memberCheckError?.code !== 'permission-denied') {
+            const isActiveMemberError = memberCheckError?.message?.includes('already an active member');
+            if (isActiveMemberError) throw memberCheckError;
             console.warn('Could not verify membership status:', memberCheckError);
-            if (memberCheckError?.message?.includes('already a member')) {
-                throw memberCheckError;
-            }
         }
     }
 
@@ -744,27 +749,45 @@ export const approveJoinRequest = async (roomId: string, requestId: string): Pro
 
     const batch = writeBatch(db);
 
-    // 1. Add to roomMembers
-    // Create member in legacy members collection first (for reference)
-    const memberRef = doc(collection(db, 'rooms', roomId, 'members'));
-    batch.set(memberRef, {
-        name: userName,
-        roomId,
-        createdAt: Timestamp.now(),
-        userId
-    });
-
-    // Add to roomMembers collection
+    // 1. Add or Reactivate roomMember
     const roomMemberRef = doc(db, 'rooms', roomId, 'roomMembers', userId);
-    batch.set(roomMemberRef, {
-        userId: userId,
-        memberId: memberRef.id,
-        name: userName,
-        role,
-        isVerified,
-        joinedAt: Timestamp.now(),
-        lastActiveAt: Timestamp.now()
-    });
+    const existingMemberSnap = await getDoc(roomMemberRef);
+    let memberId: string;
+
+    if (existingMemberSnap.exists()) {
+        // REACTIVATE: User was previously a member (FROZEN)
+        // Re-use their existing memberId to preserve financial history
+        memberId = existingMemberSnap.data().memberId;
+        batch.update(roomMemberRef, {
+            name: userName,
+            role,
+            isVerified,
+            joinedAt: Timestamp.now(), // Refresh join date
+            lastActiveAt: Timestamp.now(),
+            leftAt: deleteField() // Remove the "leftAt" timestamp
+        });
+    } else {
+        // NEW MEMBER: Create everything from scratch
+        // Create member in legacy members collection first (for reference/traceability)
+        const memberRef = doc(collection(db, 'rooms', roomId, 'members'));
+        memberId = memberRef.id;
+        batch.set(memberRef, {
+            name: userName,
+            roomId,
+            createdAt: Timestamp.now(),
+            userId
+        });
+
+        batch.set(roomMemberRef, {
+            userId: userId,
+            memberId: memberId,
+            name: userName,
+            role,
+            isVerified,
+            joinedAt: Timestamp.now(),
+            lastActiveAt: Timestamp.now()
+        });
+    }
 
     // 2. Update request status
     batch.update(requestRef, {
@@ -1604,7 +1627,11 @@ export const calculateMemberStats = (
 
     // Process each expense for totalExpense and totalSpends
     for (const expense of expenses) {
-        const share = expense.totalAmount / expense.beneficiaries.length;
+        // Guard against division by zero if an expense has no beneficiaries
+        const count = expense.beneficiaries.length;
+        if (count === 0) continue;
+
+        const share = expense.totalAmount / count;
 
         // Add expense share to each beneficiary
         for (const beneficiaryId of expense.beneficiaries) {
@@ -1761,9 +1788,10 @@ export const calculateOptimizedSettlements = (memberStats: MemberStats[]): Settl
         const settlementAmount = Math.min(debtor.balance, creditor.balance);
 
         if (settlementAmount > 0.01) {
-            // Find relevant obligations for traceability
-            const relevantObligations = allObligations.filter(o =>
-                o.debtorId === debtor.memberId || o.creditorId === creditor.memberId
+            // M-05: Improved traceability - only show obligations where both parties are involved
+            // but prioritize obligations directly linking these two if possible
+            const directObligations = allObligations.filter(o =>
+                o.debtorId === debtor.memberId && o.creditorId === creditor.memberId
             );
 
             optimizedSettlements.push({
@@ -1772,8 +1800,8 @@ export const calculateOptimizedSettlements = (memberStats: MemberStats[]): Settl
                 to: creditor.memberName,
                 toId: creditor.memberId,
                 amount: Math.round(settlementAmount * 100) / 100,
-                obligations: relevantObligations,
-                isOptimized: true // Flag to indicate this is from optimization
+                obligations: directObligations.length > 0 ? directObligations : [],
+                isOptimized: true
             });
         }
 
@@ -1906,7 +1934,7 @@ export const executeSettlement = async (
     const pendingObligationsSnap = await getDocs(
         query(
             collection(db, 'rooms', roomId, 'obligations'),
-            where('status', '==', 'pending')
+            where('status', '!=', 'settled') // Settle anything not already fully settled
         )
     );
 
@@ -2051,7 +2079,8 @@ export const sendPaymentReminder = async (
         obligationIds,
         totalAmount: sanitizedAmount,
         sentAt: Timestamp.now(),
-        message: sanitizedMessage
+        message: sanitizedMessage,
+        status: 'SENT'
     });
 
     // Update cooldown

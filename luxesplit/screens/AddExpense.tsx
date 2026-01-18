@@ -8,7 +8,7 @@ import { parseSmartExpense } from '../services/smartEntry';
 import { Payment } from '../types';
 
 export const AddExpenseScreen: React.FC = () => {
-  const { members, setCurrentScreen, addExpense, activeRoom, isLoading, showToast } = useApp();
+  const { activeMembers: members, setCurrentScreen, addExpense, activeRoom, isLoading, showToast } = useApp();
   const [amount, setAmount] = useState<string>('');
   const [description, setDescription] = useState('');
   const [payments, setPayments] = useState<Payment[]>([]);

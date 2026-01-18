@@ -74,6 +74,7 @@ interface AppState {
   // Role-based access
   currentRoomMember: RoomMember | null;
   allRoomMembers: RoomMember[];  // All members with their userIds for transfers
+  activeMembers: Member[]; // Only non-frozen members for selectors
 
   // Join requests (for owner)
   pendingJoinRequests: JoinRequest[];
@@ -164,6 +165,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   const [settlementPeriods, setSettlementPeriods] = useState<SettlementPeriod[]>([]);
   const [reminders, setReminders] = useState<PaymentReminder[]>([]);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [activeMembers, setActiveMembers] = useState<Member[]>([]);
 
   // Listen to auth state
   useEffect(() => {
@@ -369,6 +371,17 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       setOptimizedSettlements([]);
     }
   }, [members, expenses]);
+
+  // Updated: Keep activeMembers in sync with allRoomMembers status
+  useEffect(() => {
+    const frozenMemberIds = new Set(
+      allRoomMembers
+        .filter(rm => rm.role === 'FROZEN')
+        .map(rm => rm.memberId)
+    );
+
+    setActiveMembers(members.filter(m => !frozenMemberIds.has(m.id)));
+  }, [members, allRoomMembers]);
 
   // ============ ACTIONS ============
 
@@ -644,6 +657,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
         optimizedSettlements,
         currentRoomMember,
         allRoomMembers,
+        activeMembers,
         pendingJoinRequests,
         pendingLeaveRequests,
         settlementPeriods,
