@@ -41,28 +41,14 @@ export interface JoinRequest {
   id: string;
   userId: string;
   userName: string;
+  isVerified?: boolean;    // True if user has verified account (not anonymous)
+  roomCode: string;        // Room code used to request join
   requestedAt: Date;
   expiresAt: Date;         // Auto-expire after 24h
   status: JoinRequestStatus;
   approvedBy?: string[];   // UIDs of approvers (for quorum)
   rejectedBy?: string;     // UID of rejector
   processedAt?: Date;
-}
-
-/**
- * Room invite link for secure member addition.
- * Stored in Firestore: rooms/{roomId}/invites/{inviteId}
- */
-export interface RoomInvite {
-  id: string;              // Cryptographic invite ID
-  roomId: string;
-  createdBy: string;       // Firebase UID of inviter (owner)
-  createdByName: string;
-  createdAt: Date;
-  expiresAt: Date;         // Default 7 days
-  maxUses?: number;        // Optional usage limit
-  usedCount: number;       // Track how many times used
-  isActive: boolean;       // Can be manually revoked
 }
 
 // ============ SETTLEMENT PERIOD TYPES ============
@@ -123,24 +109,24 @@ export interface ObligationSummary {
 export interface SettlementConfirmation {
   id: string;
   roomId: string;
-  
+
   // Which obligation(s) this confirmation is for
   obligationIds: string[];   // Can confirm multiple obligations at once
-  
+
   // Settlement details (uses member IDs for consistency)
   debtorId: string;          // Member ID of who paid
   debtorName: string;
   creditorId: string;        // Member ID of who received
   creditorName: string;
-  
+
   // Amount confirmed
   amount: number;            // Total amount confirmed
-  
+
   // Confirmation metadata
   confirmedBy: string;       // Firebase UID of who confirmed
   creditorUserId?: string;   // Firebase UID of creditor (for security audit)
   confirmedAt: Date;
-  
+
   // Optional reference (e.g., UPI transaction ID)
   paymentReference?: string;
   note?: string;
@@ -209,6 +195,7 @@ export interface Member {
 export interface Room {
   id: string;
   name: string;
+  roomCode: string;        // 6-8 character unique code for joining
   memberCount: number;
   isActive: boolean;
   createdAt?: Date;
@@ -329,14 +316,14 @@ export const APP_CONFIG = {
   JOIN_REQUEST_EXPIRY_HOURS: 24,     // Join requests expire after this
   REMINDER_COOLDOWN_HOURS: 24,       // Minimum time between reminders to same user
   DEFAULT_APPROVAL_QUORUM: 60,       // Default quorum percentage for join approvals
-  
+
   // Rate limiting
   INVITE_COOLDOWN_MINUTES: 5,        // Minimum time between invite generation
   INVITE_MAX_PER_DAY: 10,            // Maximum invites per room per day
   JOIN_REQUEST_COOLDOWN_MINUTES: 30, // Minimum time between join request retries
   CONFIRMATION_COOLDOWN_SECONDS: 10, // Minimum time between settlement confirmations
   EXPENSE_COOLDOWN_SECONDS: 5,       // Minimum time between expense additions
-  
+
   // Anonymous user limits
   ANONYMOUS_MAX_EXPENSE_AMOUNT: 50000,    // Max expense amount for anonymous users (₹50,000)
   ANONYMOUS_MAX_EXPENSES_PER_DAY: 10,     // Max expenses per day for anonymous users

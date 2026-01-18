@@ -3,11 +3,11 @@ import React from 'react';
 import { useApp } from '../store';
 import { Heading, SubHeading } from '../components/Typography';
 import { Button } from '../components/Button';
-import { 
-  Settings as SettingsIcon, 
-  Users, 
-  Clock, 
-  Bell, 
+import {
+  Settings as SettingsIcon,
+  Users,
+  Clock,
+  Bell,
   ChevronRight,
   LogOut,
   ShieldCheck,
@@ -20,9 +20,9 @@ import {
 import { auth } from '../firebase';
 
 export const SettingsScreen: React.FC = () => {
-  const { 
-    user, 
-    activeRoom, 
+  const {
+    user,
+    activeRoom,
     currentRoomMember,
     allRoomMembers,
     transferOwnership,
@@ -53,19 +53,19 @@ export const SettingsScreen: React.FC = () => {
 
   const handleTransferOwnership = async () => {
     if (!selectedNewOwner) return;
-    
+
     setIsTransferring(true);
     setTransferError(null);
-    
+
     const result = await transferOwnership(selectedNewOwner);
-    
+
     if (result.success) {
       setShowTransferModal(false);
       setSelectedNewOwner(null);
     } else {
       setTransferError(result.error || 'Failed to transfer ownership');
     }
-    
+
     setIsTransferring(false);
   };
 
@@ -87,7 +87,7 @@ export const SettingsScreen: React.FC = () => {
       {/* Account Section */}
       <section className="space-y-4">
         <SubHeading>Account</SubHeading>
-        
+
         <div className="bg-[#141414] rounded-2xl border border-white/5 overflow-hidden">
           {/* Account Info */}
           <div className="p-5 flex items-center gap-4 border-b border-white/5">
@@ -103,18 +103,17 @@ export const SettingsScreen: React.FC = () => {
                   Verified
                 </span>
                 {currentRoomMember && (
-                  <span className={`text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wider font-bold ${
-                    currentRoomMember.role === 'OWNER' 
-                      ? 'bg-[#D4AF37]/20 text-[#D4AF37]' 
+                  <span className={`text-[10px] px-2 py-0.5 rounded-full uppercase tracking-wider font-bold ${currentRoomMember.role === 'OWNER'
+                      ? 'bg-[#D4AF37]/20 text-[#D4AF37]'
                       : 'bg-white/10 text-neutral-400'
-                  }`}>
+                    }`}>
                     {currentRoomMember.role.replace('_', ' ')}
                   </span>
                 )}
               </div>
             </div>
           </div>
-          
+
           {/* Sign Out */}
           <button
             onClick={handleSignOut}
@@ -133,7 +132,7 @@ export const SettingsScreen: React.FC = () => {
       {activeRoom && (
         <section className="space-y-4">
           <SubHeading>Current Room</SubHeading>
-          
+
           <div className="bg-[#141414] rounded-2xl border border-white/5 overflow-hidden">
             <div className="p-5 border-b border-white/5">
               <p className="text-white font-medium">{activeRoom.name}</p>
@@ -141,7 +140,7 @@ export const SettingsScreen: React.FC = () => {
                 {activeRoom.memberCount} members
               </p>
             </div>
-            
+
             {/* Room Owner Info */}
             {isOwner && (
               <div className="p-4 flex items-center gap-3 border-b border-white/5 bg-[#D4AF37]/5">
@@ -149,7 +148,34 @@ export const SettingsScreen: React.FC = () => {
                 <span className="text-sm text-[#D4AF37]">You own this room</span>
               </div>
             )}
-            
+
+            {/* Room Code for sharing */}
+            {isOwner && (
+              <div className="p-5 border-b border-white/5">
+                <p className="text-xs text-neutral-500 uppercase tracking-widest mb-3">Room Code</p>
+                <div className="flex items-center justify-between">
+                  <div className="flex-1">
+                    <p className="text-3xl font-bold tracking-wider text-[#D4AF37] font-mono">
+                      {activeRoom.roomCode || 'LEGACY'}
+                    </p>
+                    <p className="text-xs text-neutral-600 mt-2">
+                      Share this code with people you want to invite
+                    </p>
+                  </div>
+                  <button
+                    onClick={() => {
+                      navigator.clipboard.writeText(activeRoom.roomCode || '');
+                      setCopied(true);
+                      setTimeout(() => setCopied(false), 2000);
+                    }}
+                    className="px-4 py-2 bg-[#D4AF37]/10 text-[#D4AF37] rounded-lg hover:bg-[#D4AF37]/20 transition-colors text-sm font-medium"
+                  >
+                    {copied ? 'Copied!' : 'Copy'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Room ID for sharing */}
             {isOwner && (
               <button
@@ -173,7 +199,7 @@ export const SettingsScreen: React.FC = () => {
                 </div>
               </button>
             )}
-            
+
             {/* Transfer Ownership Button - Only for owner */}
             {isOwner && otherRoomMembers.length > 0 && (
               <button
@@ -192,7 +218,7 @@ export const SettingsScreen: React.FC = () => {
                 <ChevronRight size={16} className="text-neutral-500" />
               </button>
             )}
-            
+
             {/* Warning for owner with no other members */}
             {isOwner && otherRoomMembers.length === 0 && (
               <div className="p-4 flex items-start gap-3 border-t border-white/5 bg-orange-500/5">
@@ -219,17 +245,16 @@ export const SettingsScreen: React.FC = () => {
                 Select a member to become the new room owner. You will become a regular member.
               </p>
             </div>
-            
+
             <div className="space-y-2 max-h-48 overflow-y-auto">
               {otherRoomMembers.map((member) => (
                 <button
                   key={member.oduserId}
                   onClick={() => setSelectedNewOwner(member.oduserId)}
-                  className={`w-full p-4 rounded-xl flex items-center justify-between transition-all ${
-                    selectedNewOwner === member.oduserId
+                  className={`w-full p-4 rounded-xl flex items-center justify-between transition-all ${selectedNewOwner === member.oduserId
                       ? 'bg-[#D4AF37]/20 border-[#D4AF37]/50 border'
                       : 'bg-white/5 border border-white/5 hover:border-white/20'
-                  }`}
+                    }`}
                 >
                   <span className="text-white font-medium">{member.name}</span>
                   {selectedNewOwner === member.oduserId && (
@@ -238,13 +263,13 @@ export const SettingsScreen: React.FC = () => {
                 </button>
               ))}
             </div>
-            
+
             {transferError && (
               <div className="p-3 bg-red-500/10 rounded-lg border border-red-500/20">
                 <p className="text-xs text-red-400">{transferError}</p>
               </div>
             )}
-            
+
             <div className="flex gap-3">
               <Button
                 variant="secondary"
@@ -268,7 +293,7 @@ export const SettingsScreen: React.FC = () => {
       {/* Permissions Info */}
       <section className="space-y-4">
         <SubHeading>Your Permissions</SubHeading>
-        
+
         <div className="bg-[#141414] rounded-2xl border border-white/5 p-5 space-y-4">
           <div className="flex items-start gap-3">
             <div className="w-8 h-8 rounded-lg bg-white/5 flex items-center justify-center flex-shrink-0">
@@ -279,7 +304,7 @@ export const SettingsScreen: React.FC = () => {
               <p className="text-xs text-neutral-500 mt-0.5">Full access</p>
             </div>
           </div>
-          
+
           <div className="flex items-start gap-3">
             <div className="w-8 h-8 rounded-lg bg-white/5 flex items-center justify-center flex-shrink-0">
               <Clock size={16} className="text-neutral-400" />
@@ -291,7 +316,7 @@ export const SettingsScreen: React.FC = () => {
               </p>
             </div>
           </div>
-          
+
           <div className="flex items-start gap-3">
             <div className="w-8 h-8 rounded-lg bg-white/5 flex items-center justify-center flex-shrink-0">
               <Bell size={16} className="text-neutral-400" />

@@ -11,6 +11,7 @@ import { auth } from './firebase';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   subscribeToRooms,
+  subscribeToMemberRooms,
   subscribeToMembers,
   subscribeToExpenses,
   createRoom as createRoomInFirestore,
@@ -27,7 +28,7 @@ import {
   subscribeToReminders,
   approveJoinRequest as approveJoinRequestInFirestore,
   rejectJoinRequest as rejectJoinRequestInFirestore,
-  createJoinRequest as createJoinRequestInFirestore,
+  createJoinRequestByCode,
   sendPaymentReminder as sendPaymentReminderInFirestore,
   updateMemberVerificationStatus,
   transferOwnership as transferOwnershipInFirestore
@@ -87,7 +88,7 @@ interface AppState {
   // Room management
   approveJoinRequest: (requestId: string) => Promise<void>;
   rejectJoinRequest: (requestId: string) => Promise<void>;
-  requestToJoinRoom: (roomId: string, userName: string) => Promise<void>;
+  requestToJoinRoom: (roomCode: string, userName: string) => Promise<void>;
   sendReminder: (toUserId: string, toUserName: string, obligationIds: string[], totalAmount: number, message?: string) => Promise<{ success: boolean; error?: string }>;
   transferOwnership: (newOwnerId: string) => Promise<{ success: boolean; error?: string }>;
 
@@ -115,7 +116,7 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
     }
     return 'login';
   };
-  
+
   const [currentScreen, setCurrentScreen] = useState<Screen>(getInitialScreen);
   const [activeRoom, setActiveRoom] = useState<Room | null>(null);
 
@@ -147,17 +148,33 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   }, []);
 
   // Subscribe to rooms when authenticated
+  // Query BOTH owned rooms AND rooms where user is a member
   useEffect(() => {
     if (!user) {
       setRooms([]);
       return;
     }
 
-    const unsubscribe = subscribeToRooms((rooms) => {
-      setRooms(rooms);
+    const allRooms = new Map<string, Room>();
+
+    // Subscribe to owned rooms
+    const unsubscribeOwned = subscribeToRooms((ownedRooms) => {
+      // Add/update owned rooms
+      ownedRooms.forEach(room => allRooms.set(room.id, room));
+      setRooms(Array.from(allRooms.values()));
     });
 
-    return unsubscribe;
+    // Subscribe to member rooms (where user is not owner)
+    const unsubscribeMember = subscribeToMemberRooms(user.uid, (memberRooms) => {
+      // Add/update member rooms
+      memberRooms.forEach(room => allRooms.set(room.id, room));
+      setRooms(Array.from(allRooms.values()));
+    });
+
+    return () => {
+      unsubscribeOwned();
+      unsubscribeMember();
+    };
   }, [user]);
 
   // Subscribe to members when room is selected
@@ -220,12 +237,12 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
 
   // Subscribe to pending join requests (for owners)
   useEffect(() => {
-    console.log('[DEBUG] Join requests effect:', { 
-      hasRoom: !!activeRoom, 
-      hasUser: !!user, 
-      memberRole: currentRoomMember?.role 
+    console.log('[DEBUG] Join requests effect:', {
+      hasRoom: !!activeRoom,
+      hasUser: !!user,
+      memberRole: currentRoomMember?.role
     });
-    
+
     if (!activeRoom || !user || currentRoomMember?.role !== 'OWNER') {
       setPendingJoinRequests([]);
       return;
@@ -371,14 +388,15 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
   };
 
   /**
-   * Request to join a room.
+   * Request to join a room using room code.
    */
-  const requestToJoinRoom = async (roomId: string, userName: string) => {
+  const requestToJoinRoom = async (roomCode: string, userName: string) => {
     setIsLoading(true);
     try {
-      await createJoinRequestInFirestore(roomId, userName);
+      await createJoinRequestByCode(roomCode, userName);
     } catch (error) {
       console.error('Failed to create join request:', error);
+      throw error; // Re-throw so caller can handle
     } finally {
       setIsLoading(false);
     }

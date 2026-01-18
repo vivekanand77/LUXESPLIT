@@ -9,7 +9,7 @@ import { DashboardScreen } from './screens/Dashboard';
 import { SettlementScreen } from './screens/Settlement';
 import { MemberProfileScreen } from './screens/MemberProfile';
 import { SettingsScreen } from './screens/Settings';
-import { JoinRoomScreen } from './screens/JoinRoom';
+import { JoinRoomByCodeScreen } from './screens/JoinRoomByCode';
 import { RequestsScreen } from './screens/Requests';
 import { ErrorBoundary, ScreenErrorBoundary } from './components/ErrorBoundary';
 import { ConfirmationProvider } from './components/ConfirmDialog';
@@ -46,7 +46,7 @@ const ScreenRenderer: React.FC = () => {
       case 'dashboard': return <DashboardScreen />;
       case 'settlement': return <SettlementScreen />;
       case 'settings': return <SettingsScreen />;
-      case 'join-room': return <JoinRoomScreen />;
+      case 'join-room': return <JoinRoomByCodeScreen />;
       case 'requests': return <RequestsScreen />;
       case 'member-profile': {
         const memberId = getSelectedMemberForProfile();

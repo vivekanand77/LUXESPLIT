@@ -25,7 +25,7 @@ import {
     Room, Member, Expense, MemberStats, Settlement, Payment, Obligation,
     RoomMember, RoomRole, JoinRequest, JoinRequestStatus,
     SettlementPeriod, MemberSnapshot, ObligationSummary,
-    PaymentReminder, APP_CONFIG, RoomInvite, SettlementConfirmation
+    PaymentReminder, APP_CONFIG, SettlementConfirmation
 } from '../types';
 import { isAnonymousUser, validateSession } from './permissions';
 import { sanitizeName, sanitizeRoomName, sanitizeDescription, sanitizeNote, sanitizeAmount } from './sanitize';
@@ -35,7 +35,7 @@ import { sanitizeName, sanitizeRoomName, sanitizeDescription, sanitizeNote, sani
 export const createRoom = async (name: string): Promise<Room> => {
     // Validate session before sensitive operation
     const currentUser = await validateSession();
-    
+
     if (!currentUser) {
         throw new Error('Must be authenticated to create a room');
     }
@@ -57,9 +57,13 @@ export const createRoom = async (name: string): Promise<Room> => {
         throw new Error('You already have a room. Each account can only have one room.');
     }
 
+    // Generate unique room code
+    const roomCode = await generateRoomCode();
+
     // Create room with owner info
     const roomRef = await addDoc(collection(db, 'rooms'), {
         name: sanitizedName,
+        roomCode,  // NEW: Add room code
         memberCount: 1, // Owner is automatically a member
         isActive: true,
         createdAt: Timestamp.now(),
@@ -93,6 +97,7 @@ export const createRoom = async (name: string): Promise<Room> => {
     return {
         id: roomRef.id,
         name,
+        roomCode,  // NEW: Include room code in return value
         memberCount: 1,
         isActive: true,
         createdAt: new Date(),
@@ -101,193 +106,89 @@ export const createRoom = async (name: string): Promise<Room> => {
     };
 };
 
-// ============ INVITES ============
+// ============ ROOM CODES ============
 
 /**
- * Generate cryptographically unique invite for room.
- * Only owners can create invites.
- * Rate limited to prevent abuse.
+ * Generate unique room code for a room.
+ * Format: 6 uppercase alphanumeric characters
+ * Example: "LUXE2K", "SPLIT4"
  */
-export const createRoomInvite = async (roomId: string): Promise<RoomInvite> => {
-    // Validate session before sensitive operation
-    const currentUser = await validateSession();
+export const generateRoomCode = async (): Promise<string> => {
+    const characters = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // Exclude confusing chars (0,O,1,I,L)
+    let code = '';
+    let isUnique = false;
 
-    // Verify user is room owner
-    const roomMember = await getRoomMember(roomId, currentUser.uid);
-    if (!roomMember || roomMember.role !== 'OWNER') {
-        throw new Error('Only room owners can create invites');
+    while (!isUnique) {
+        // Generate 6-character code
+        code = Array.from({ length: 6 }, () =>
+            characters.charAt(Math.floor(Math.random() * characters.length))
+        ).join('');
+
+        // Check if code already exists
+        const existingRoom = await getDocs(
+            query(collection(db, 'rooms'), where('roomCode', '==', code))
+        );
+
+        isUnique = existingRoom.empty;
     }
 
-    // Rate limiting: Check cooldown
-    const rateLimitRef = doc(db, 'rooms', roomId, 'rateLimits', `invite_${currentUser.uid}`);
-    const rateLimitSnap = await getDoc(rateLimitRef);
-    
-    if (rateLimitSnap.exists()) {
-        const lastInviteAt = rateLimitSnap.data().lastInviteAt?.toDate();
-        const dailyCount = rateLimitSnap.data().dailyCount || 0;
-        const dailyResetAt = rateLimitSnap.data().dailyResetAt?.toDate();
-        
-        // Check cooldown between invites
-        if (lastInviteAt) {
-            const cooldownMs = APP_CONFIG.INVITE_COOLDOWN_MINUTES * 60 * 1000;
-            const timeSinceLastInvite = Date.now() - lastInviteAt.getTime();
-            
-            if (timeSinceLastInvite < cooldownMs) {
-                const minutesRemaining = Math.ceil((cooldownMs - timeSinceLastInvite) / 60000);
-                throw new Error(`Please wait ${minutesRemaining} minute(s) before generating another invite`);
-            }
-        }
-        
-        // Check daily limit
-        const isNewDay = !dailyResetAt || (Date.now() - dailyResetAt.getTime() > 24 * 60 * 60 * 1000);
-        if (!isNewDay && dailyCount >= APP_CONFIG.INVITE_MAX_PER_DAY) {
-            throw new Error(`Daily invite limit (${APP_CONFIG.INVITE_MAX_PER_DAY}) reached. Try again tomorrow.`);
-        }
-    }
-
-    // Generate cryptographic invite ID (16 random bytes = 32 hex chars)
-    const inviteId = Array.from(crypto.getRandomValues(new Uint8Array(16)))
-        .map(b => b.toString(16).padStart(2, '0'))
-        .join('');
-
-    const now = Timestamp.now();
-    const expiresAt = Timestamp.fromDate(new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)); // 7 days
-
-    const inviteData = {
-        roomId,
-        createdBy: currentUser.uid,
-        createdByName: roomMember.name,
-        createdAt: now,
-        expiresAt,
-        usedCount: 0,
-        isActive: true
-    };
-
-    await setDoc(doc(db, 'rooms', roomId, 'invites', inviteId), inviteData);
-
-    // Update rate limit tracking
-    const rateLimitSnap2 = await getDoc(rateLimitRef);
-    const existingData = rateLimitSnap2.exists() ? rateLimitSnap2.data() : {};
-    const isNewDay = !existingData.dailyResetAt || 
-        (Date.now() - existingData.dailyResetAt?.toDate?.()?.getTime?.() > 24 * 60 * 60 * 1000);
-    
-    await setDoc(rateLimitRef, {
-        lastInviteAt: now,
-        dailyCount: isNewDay ? 1 : (existingData.dailyCount || 0) + 1,
-        dailyResetAt: isNewDay ? now : (existingData.dailyResetAt || now)
-    });
-
-    return {
-        id: inviteId,
-        ...inviteData,
-        createdAt: now.toDate(),
-        expiresAt: expiresAt.toDate()
-    };
+    return code;
 };
 
 /**
- * Validate invite link and return room details.
- * Returns null if invite is invalid/expired.
- * 
- * @param inviteId - The invite ID to validate
- * @param roomIdHint - Optional roomId from URL for faster lookup
+ * Find room by room code.
+ * Returns room data if code is valid, null otherwise.
  */
-export const validateInvite = async (
-    inviteId: string,
-    roomIdHint?: string
-): Promise<{ valid: boolean; invite?: RoomInvite; room?: Room; error?: string }> => {
+export const findRoomByCode = async (
+    roomCode: string
+): Promise<{ valid: boolean; room?: Room; error?: string }> => {
     try {
-        // If roomId is provided, do a direct lookup (much faster)
-        if (roomIdHint) {
-            const inviteDoc = await getDoc(doc(db, 'rooms', roomIdHint, 'invites', inviteId));
-            
-            if (inviteDoc.exists()) {
-                const roomDoc = await getDoc(doc(db, 'rooms', roomIdHint));
-                if (roomDoc.exists()) {
-                    return processInviteValidation(inviteDoc, roomDoc);
-                }
-            }
-            // If direct lookup fails, fall through to full scan as backup
-        }
-        
-        // Fallback: Find invite across all rooms (inviteId is globally unique)
-        const roomsSnap = await getDocs(collection(db, 'rooms'));
+        const normalizedCode = roomCode.toUpperCase().trim();
 
-        for (const roomDoc of roomsSnap.docs) {
-            const inviteDoc = await getDoc(doc(db, 'rooms', roomDoc.id, 'invites', inviteId));
-
-            if (inviteDoc.exists()) {
-                return processInviteValidation(inviteDoc, roomDoc);
-            }
+        if (normalizedCode.length < 6 || normalizedCode.length > 8) {
+            return { valid: false, error: 'Room code must be 6-8 characters' };
         }
 
-        return { valid: false, error: 'Invalid invite link' };
+        const roomsSnap = await getDocs(
+            query(collection(db, 'rooms'), where('roomCode', '==', normalizedCode))
+        );
+
+        if (roomsSnap.empty) {
+            return { valid: false, error: 'Room not found' };
+        }
+
+        const roomDoc = roomsSnap.docs[0];
+        const roomData = roomDoc.data();
+
+        return {
+            valid: true,
+            room: {
+                id: roomDoc.id,
+                name: roomData.name,
+                roomCode: roomData.roomCode,
+                memberCount: roomData.memberCount || 0,
+                isActive: roomData.isActive ?? true,
+                createdAt: roomData.createdAt?.toDate(),
+                ownerId: roomData.ownerId,
+                ownerVerified: roomData.ownerVerified,
+                requireApproval: roomData.requireApproval,
+                approvalQuorum: roomData.approvalQuorum
+            }
+        };
     } catch (error) {
-        console.error('Error validating invite:', error);
-        return { valid: false, error: 'Failed to validate invite' };
+        console.error('Error finding room by code:', error);
+        return { valid: false, error: 'Failed to find room' };
     }
 };
 
 /**
- * Helper function to process invite validation result
+ * Create join request using room code.
+ * Validates user, room, and prevents duplicates.
  */
-const processInviteValidation = (
-    inviteDoc: any,
-    roomDoc: any
-): { valid: boolean; invite?: RoomInvite; room?: Room; error?: string } => {
-    const inviteData = inviteDoc.data();
-    const invite: RoomInvite = {
-        id: inviteDoc.id,
-        roomId: roomDoc.id,
-        createdBy: inviteData.createdBy,
-        createdByName: inviteData.createdByName,
-        createdAt: inviteData.createdAt?.toDate(),
-        expiresAt: inviteData.expiresAt?.toDate(),
-        maxUses: inviteData.maxUses,
-        usedCount: inviteData.usedCount || 0,
-        isActive: inviteData.isActive ?? true
-    };
-
-    // Check if invite is valid
-    if (!invite.isActive) {
-        return { valid: false, error: 'This invite has been revoked' };
-    }
-
-    if (new Date() > invite.expiresAt) {
-        return { valid: false, error: 'This invite has expired' };
-    }
-
-    if (invite.maxUses && invite.usedCount >= invite.maxUses) {
-        return { valid: false, error: 'This invite has reached its usage limit' };
-    }
-
-    // Get room details
-    const roomData = roomDoc.data();
-    const room: Room = {
-        id: roomDoc.id,
-        name: roomData.name,
-        memberCount: roomData.memberCount || 0,
-        isActive: roomData.isActive ?? true,
-        createdAt: roomData.createdAt?.toDate(),
-        ownerId: roomData.ownerId,
-        ownerVerified: roomData.ownerVerified,
-        requireApproval: roomData.requireApproval,
-        approvalQuorum: roomData.approvalQuorum
-    };
-
-    return { valid: true, invite, room };
-};
-
-/**
- * Create join request for room via invite.
- * Does NOT auto-add user - requires approval.
- * Rate limited to prevent spam.
- */
-export const createJoinRequest = async (
-    inviteId: string,
+export const createJoinRequestByCode = async (
+    roomCode: string,
     userName: string
 ): Promise<JoinRequest> => {
-    // Validate session before sensitive operation
     const currentUser = await validateSession();
 
     // Sanitize user name
@@ -296,25 +197,25 @@ export const createJoinRequest = async (
         throw new Error('Display name must be at least 2 characters');
     }
 
-    // Validate invite first
-    const validation = await validateInvite(inviteId);
-    if (!validation.valid || !validation.room) {
-        throw new Error(validation.error || 'Invalid invite');
+    // Find room by code
+    const roomResult = await findRoomByCode(roomCode);
+    if (!roomResult.valid || !roomResult.room) {
+        throw new Error(roomResult.error || 'Invalid room code');
     }
 
-    const { room, invite } = validation;
+    const room = roomResult.room;
 
-    // Rate limiting: Check if user recently made a join request (any room)
+    // Rate limiting check
     const globalRateLimitRef = doc(db, 'userRateLimits', currentUser.uid);
     const globalRateLimitSnap = await getDoc(globalRateLimitRef);
-    
+
     if (globalRateLimitSnap.exists()) {
         const lastJoinRequestAt = globalRateLimitSnap.data().lastJoinRequestAt?.toDate();
-        
+
         if (lastJoinRequestAt) {
             const cooldownMs = APP_CONFIG.JOIN_REQUEST_COOLDOWN_MINUTES * 60 * 1000;
             const timeSinceLastRequest = Date.now() - lastJoinRequestAt.getTime();
-            
+
             if (timeSinceLastRequest < cooldownMs) {
                 const minutesRemaining = Math.ceil((cooldownMs - timeSinceLastRequest) / 60000);
                 throw new Error(`Please wait ${minutesRemaining} minute(s) before submitting another join request`);
@@ -330,24 +231,21 @@ export const createJoinRequest = async (
     if (existingRequest.exists()) {
         const status = existingRequest.data().status;
         if (status === 'PENDING') {
-            throw new Error('You already have a pending join request');
+            throw new Error('You already have a pending join request for this room');
         } else if (status === 'APPROVED') {
             throw new Error('You are already a member of this room');
         }
     }
 
     // Check if user is already a member
-    // This should now work because users can read their own roomMembers document
     try {
         const existingMember = await getRoomMember(room.id, currentUser.uid);
         if (existingMember) {
             throw new Error('You are already a member of this room');
         }
     } catch (memberCheckError: any) {
-        // If permission denied, user is definitely not a member - that's OK
         if (memberCheckError?.code !== 'permission-denied') {
             console.warn('Could not verify membership status:', memberCheckError);
-            // Re-throw if it's a real error (not just "not found" or permission issue)
             if (memberCheckError?.message?.includes('already a member')) {
                 throw memberCheckError;
             }
@@ -364,10 +262,10 @@ export const createJoinRequest = async (
         userId: currentUser.uid,
         userName: sanitizedUserName,
         isVerified,
+        roomCode: room.roomCode,  // Track which code was used
         requestedAt: now,
         expiresAt,
         status: 'PENDING' as JoinRequestStatus,
-        inviteId: invite.id,
         approvedBy: []
     };
 
@@ -375,11 +273,6 @@ export const createJoinRequest = async (
         doc(db, 'rooms', room.id, 'joinRequests', currentUser.uid),
         requestData
     );
-
-    // Increment invite usage count
-    await updateDoc(doc(db, 'rooms', room.id, 'invites', inviteId), {
-        usedCount: increment(1)
-    });
 
     // Update rate limit tracking
     await setDoc(globalRateLimitRef, {
@@ -403,6 +296,7 @@ export const getRooms = async (): Promise<Room[]> => {
     return roomsSnap.docs.map(doc => ({
         id: doc.id,
         name: doc.data().name,
+        roomCode: doc.data().roomCode || 'LEGACY',
         memberCount: doc.data().memberCount || 0,
         isActive: doc.data().isActive ?? true,
         createdAt: doc.data().createdAt?.toDate()
@@ -423,6 +317,7 @@ export const subscribeToRooms = (callback: (rooms: Room[]) => void) => {
             const rooms = snapshot.docs.map(doc => ({
                 id: doc.id,
                 name: doc.data().name,
+                roomCode: doc.data().roomCode || 'LEGACY',
                 memberCount: doc.data().memberCount || 0,
                 isActive: doc.data().isActive ?? true,
                 createdAt: doc.data().createdAt?.toDate(),
@@ -432,6 +327,65 @@ export const subscribeToRooms = (callback: (rooms: Room[]) => void) => {
                 approvalQuorum: doc.data().approvalQuorum
             }));
             callback(rooms);
+        }
+    );
+};
+
+/**
+ * Subscribe to rooms where user is a MEMBER (not owner).
+ * This is critical for detecting when a user's join request has been approved.
+ * Uses collectionGroup query to find all roomMembers documents for this user.
+ */
+export const subscribeToMemberRooms = (
+    userId: string,
+    callback: (rooms: Room[]) => void
+) => {
+    if (!userId) {
+        callback([]);
+        return () => { };
+    }
+
+    // Use collectionGroup to query all roomMembers subcollections
+    return onSnapshot(
+        query(
+            collection(db, 'rooms')
+        ),
+        async (roomsSnapshot) => {
+            const memberRooms: Room[] = [];
+
+            // Check each room to see if user is a member
+            for (const roomDoc of roomsSnapshot.docs) {
+                try {
+                    const memberDoc = await getDoc(
+                        doc(db, 'rooms', roomDoc.id, 'roomMembers', userId)
+                    );
+
+                    if (memberDoc.exists()) {
+                        const roomData = roomDoc.data();
+                        memberRooms.push({
+                            id: roomDoc.id,
+                            name: roomData.name,
+                            roomCode: roomData.roomCode || 'LEGACY',
+                            memberCount: roomData.memberCount || 0,
+                            isActive: roomData.isActive ?? true,
+                            createdAt: roomData.createdAt?.toDate(),
+                            ownerId: roomData.ownerId,
+                            ownerVerified: roomData.ownerVerified,
+                            requireApproval: roomData.requireApproval,
+                            approvalQuorum: roomData.approvalQuorum
+                        });
+                    }
+                } catch (error) {
+                    // Permission denied or other error - skip this room
+                    console.debug(`Cannot access room ${roomDoc.id}:`, error);
+                }
+            }
+
+            callback(memberRooms);
+        },
+        (error) => {
+            console.error('Error subscribing to member rooms:', error);
+            callback([]);
         }
     );
 };
@@ -587,11 +541,11 @@ export const transferOwnership = async (
         // Read current user's membership
         const currentMemberRef = doc(db, 'rooms', roomId, 'roomMembers', currentUser.uid);
         const currentMemberSnap = await transaction.get(currentMemberRef);
-        
+
         if (!currentMemberSnap.exists()) {
             throw new Error('You are not a member of this room');
         }
-        
+
         const currentMemberData = currentMemberSnap.data();
         if (currentMemberData.role !== 'OWNER') {
             throw new Error('Only the owner can transfer ownership');
@@ -600,11 +554,11 @@ export const transferOwnership = async (
         // Read new owner's membership
         const newOwnerRef = doc(db, 'rooms', roomId, 'roomMembers', newOwnerId);
         const newOwnerSnap = await transaction.get(newOwnerRef);
-        
+
         if (!newOwnerSnap.exists()) {
             throw new Error('New owner must be a member of the room');
         }
-        
+
         const newOwnerData = newOwnerSnap.data();
         const now = Timestamp.now();
 
@@ -653,6 +607,8 @@ export const subscribeToPendingJoinRequests = (
                     id: doc.id,
                     userId: data.userId,  // Fixed: was oduserId
                     userName: data.userName,
+                    isVerified: data.isVerified,
+                    roomCode: data.roomCode || '',
                     requestedAt: data.requestedAt?.toDate(),
                     expiresAt: data.expiresAt?.toDate(),
                     status: data.status as JoinRequestStatus,
@@ -825,10 +781,10 @@ export const subscribeToMembers = (roomId: string, callback: (members: Member[])
  * Returns info about any unsettled obligations involving the member
  */
 export const checkMemberDeletable = async (
-    roomId: string, 
+    roomId: string,
     memberId: string
-): Promise<{ 
-    canDelete: boolean; 
+): Promise<{
+    canDelete: boolean;
     hasUnsettledDebts: boolean;
     hasUnsettledCredits: boolean;
     debtAmount: number;
@@ -846,7 +802,7 @@ export const checkMemberDeletable = async (
         const data = doc.data();
         return sum + (data.remainingAmount ?? data.amount ?? 0);
     }, 0);
-    
+
     // Check unsettled obligations where member is creditor
     const creditorQuery = query(
         collection(db, 'rooms', roomId, 'obligations'),
@@ -858,7 +814,7 @@ export const checkMemberDeletable = async (
         const data = doc.data();
         return sum + (data.remainingAmount ?? data.amount ?? 0);
     }, 0);
-    
+
     // Check if member is in any active expenses (not archived to a period)
     const expensesQuery = query(
         collection(db, 'rooms', roomId, 'expenses')
@@ -873,10 +829,10 @@ export const checkMemberDeletable = async (
         const isBeneficiary = data.beneficiaries?.includes(memberId);
         return isInPayments || isBeneficiary;
     });
-    
+
     const hasUnsettledDebts = debtAmount > 0;
     const hasUnsettledCredits = creditAmount > 0;
-    
+
     return {
         canDelete: !hasUnsettledDebts && !hasUnsettledCredits && memberExpenses.length === 0,
         hasUnsettledDebts,
@@ -895,15 +851,15 @@ export const checkMemberDeletable = async (
  * - force: false (default) - Throws error if member has unsettled obligations
  */
 export const deleteMember = async (
-    roomId: string, 
+    roomId: string,
     memberId: string,
     options: { force?: boolean } = {}
 ): Promise<void> => {
     const { force = false } = options;
-    
+
     // Check if member can be safely deleted
     const deletableCheck = await checkMemberDeletable(roomId, memberId);
-    
+
     if (!deletableCheck.canDelete && !force) {
         const issues: string[] = [];
         if (deletableCheck.hasUnsettledDebts) {
@@ -920,7 +876,7 @@ export const deleteMember = async (
             `Settle all obligations first or use force delete.`
         );
     }
-    
+
     // If force deleting, mark related obligations as cancelled
     if (force && !deletableCheck.canDelete) {
         // Cancel obligations where member is debtor
@@ -937,7 +893,7 @@ export const deleteMember = async (
                 cancelledAt: new Date()
             });
         }
-        
+
         // Cancel obligations where member is creditor
         const creditorQuery = query(
             collection(db, 'rooms', roomId, 'obligations'),
@@ -952,13 +908,13 @@ export const deleteMember = async (
                 cancelledAt: new Date()
             });
         }
-        
+
         console.warn(
             `Force deleted member ${memberId} from room ${roomId}. ` +
             `Cancelled ${debtorDocs.size + creditorDocs.size} obligations.`
         );
     }
-    
+
     // Delete the member document
     await deleteDoc(doc(db, 'rooms', roomId, 'members', memberId));
 
@@ -983,8 +939,8 @@ export const addExpense = async (expense: Omit<Expense, 'id'>): Promise<Expense>
 
     // Check if user is anonymous and apply appropriate limits
     const isAnonymous = isAnonymousUser(currentUser);
-    const maxAmount = isAnonymous 
-        ? APP_CONFIG.ANONYMOUS_MAX_EXPENSE_AMOUNT 
+    const maxAmount = isAnonymous
+        ? APP_CONFIG.ANONYMOUS_MAX_EXPENSE_AMOUNT
         : APP_CONFIG.VERIFIED_MAX_EXPENSE_AMOUNT;
 
     // Validate amount with user-appropriate limit
@@ -1006,14 +962,14 @@ export const addExpense = async (expense: Omit<Expense, 'id'>): Promise<Expense>
             where('createdBy', '==', currentUser.uid)
         );
         const userExpenses = await getDocs(userExpensesQuery);
-        
+
         // Count expenses created today
         const todayCount = userExpenses.docs.filter(doc => {
             const createdAt = doc.data().createdAt?.toDate();
             if (!createdAt) return false;
             return createdAt.toISOString().split('T')[0] === today;
         }).length;
-        
+
         if (todayCount >= APP_CONFIG.ANONYMOUS_MAX_EXPENSES_PER_DAY) {
             throw new Error(`Anonymous users can add up to ${APP_CONFIG.ANONYMOUS_MAX_EXPENSES_PER_DAY} expenses per day. Verify your account for unlimited expenses.`);
         }
@@ -1038,7 +994,7 @@ export const addExpense = async (expense: Omit<Expense, 'id'>): Promise<Expense>
     const now = new Date();
     const maxFutureDate = new Date(now.getTime() + 24 * 60 * 60 * 1000); // Allow 1 day in future for timezone issues
     const minPastDate = new Date('2000-01-01'); // Reasonable minimum date
-    
+
     if (isNaN(expenseDate.getTime())) {
         throw new Error('Invalid expense date format');
     }
@@ -1052,13 +1008,13 @@ export const addExpense = async (expense: Omit<Expense, 'id'>): Promise<Expense>
     // M-03: Validate beneficiaries are valid room members
     const membersSnapshot = await getDocs(collection(db, 'rooms', expense.roomId, 'members'));
     const validMemberIds = new Set(membersSnapshot.docs.map(doc => doc.id));
-    
+
     for (const beneficiaryId of expense.beneficiaries) {
         if (!validMemberIds.has(beneficiaryId)) {
             throw new Error('Invalid beneficiary: not a member of this room');
         }
     }
-    
+
     // Also validate payers are valid members
     for (const payment of expense.payments) {
         if (!validMemberIds.has(payment.memberId)) {
@@ -1075,19 +1031,19 @@ export const addExpense = async (expense: Omit<Expense, 'id'>): Promise<Expense>
             where('totalAmount', '==', sanitizedAmount)
         )
     );
-    
+
     for (const expenseDoc of allExpenses.docs) {
         const docDate = expenseDoc.data().date?.split('T')[0] || '';
-        
+
         // Only check expenses on the same day
         if (docDate !== expenseDatePrefix) continue;
-        
+
         const existingName = expenseDoc.data().itemName?.toLowerCase() || '';
         const newName = sanitizedItemName.toLowerCase();
-        
+
         // Check for similar names (exact match or high similarity)
-        if (existingName === newName || 
-            existingName.includes(newName) || 
+        if (existingName === newName ||
+            existingName.includes(newName) ||
             newName.includes(existingName)) {
             throw new Error(
                 `Potential duplicate detected: "${expenseDoc.data().itemName}" with same amount on ${expenseDatePrefix}. ` +
@@ -1132,20 +1088,20 @@ export const updateExpense = async (
     // Get current expense data
     const expenseRef = doc(db, 'rooms', roomId, 'expenses', expenseId);
     const expenseSnap = await getDoc(expenseRef);
-    
+
     if (!expenseSnap.exists()) {
         throw new Error('Expense not found');
     }
-    
+
     const currentData = expenseSnap.data();
-    
+
     // Check edit permissions
     const isAnonymous = isAnonymousUser(currentUser);
     const isCreator = currentData.createdBy === currentUser.uid;
     const createdAt = currentData.createdAt?.toDate();
     const editWindowMs = APP_CONFIG.EXPENSE_EDIT_WINDOW_HOURS * 60 * 60 * 1000;
     const withinEditWindow = createdAt && (Date.now() - createdAt.getTime() < editWindowMs);
-    
+
     // Anonymous users can only edit their own expenses within the edit window
     if (isAnonymous && (!isCreator || !withinEditWindow)) {
         throw new Error('Anonymous users can only edit their own expenses within 24 hours. Verify your account for extended edit permissions.');
@@ -1165,8 +1121,8 @@ export const updateExpense = async (
     }
 
     if (updates.totalAmount !== undefined) {
-        const maxAmount = isAnonymous 
-            ? APP_CONFIG.ANONYMOUS_MAX_EXPENSE_AMOUNT 
+        const maxAmount = isAnonymous
+            ? APP_CONFIG.ANONYMOUS_MAX_EXPENSE_AMOUNT
             : APP_CONFIG.VERIFIED_MAX_EXPENSE_AMOUNT;
         const sanitizedAmount = sanitizeAmount(updates.totalAmount, maxAmount);
         if (!sanitizedAmount) {
@@ -1195,7 +1151,7 @@ export const updateExpense = async (
     const newAmount = sanitizedUpdates.totalAmount as number ?? currentData.totalAmount;
     const newPayments = (sanitizedUpdates.payments as Payment[]) ?? currentData.payments;
     const totalPayments = newPayments.reduce((sum: number, p: Payment) => sum + p.amount, 0);
-    
+
     if (Math.abs(totalPayments - newAmount) > 0.01) {
         throw new Error('Payment amounts must equal total expense amount');
     }
@@ -1210,7 +1166,7 @@ export const updateExpense = async (
 
     // Get existing edit history or create new
     const existingHistory = currentData.editHistory || [];
-    
+
     // Update expense with audit trail
     await updateDoc(expenseRef, {
         ...sanitizedUpdates,
@@ -1340,7 +1296,7 @@ const createObligationsFromExpense = (
     // For each beneficiary
     for (const beneficiaryId of expense.beneficiaries) {
         const sharePerBeneficiary = beneficiaryShares.get(beneficiaryId) || baseShare;
-        
+
         // Find how much this beneficiary paid (if they are also a payer)
         const beneficiaryPayment = expense.payments.find(p => p.memberId === beneficiaryId);
         const beneficiaryPaidAmount = beneficiaryPayment?.amount || 0;
@@ -1356,13 +1312,13 @@ const createObligationsFromExpense = (
         // Calculate total excess (what payers paid beyond their own shares)
         const payerExcesses: { memberId: string; excess: number }[] = [];
         let totalExcess = 0;
-        
+
         for (const payment of expense.payments) {
             if (payment.memberId === beneficiaryId) continue;
-            
+
             const payerShare = beneficiaryShares.get(payment.memberId) || 0;
             const excess = roundCurrency(payment.amount - payerShare);
-            
+
             if (excess > 0.01) {
                 payerExcesses.push({ memberId: payment.memberId, excess });
                 totalExcess = roundCurrency(totalExcess + excess);
@@ -1375,7 +1331,7 @@ const createObligationsFromExpense = (
         let distributedAmount = 0;
         for (let i = 0; i < payerExcesses.length; i++) {
             const { memberId, excess } = payerExcesses[i];
-            
+
             let amountOwedToPayer: number;
             if (i === payerExcesses.length - 1) {
                 // Last payer gets the remaining amount to avoid rounding errors
@@ -1384,7 +1340,7 @@ const createObligationsFromExpense = (
                 // Calculate proportional share
                 amountOwedToPayer = roundCurrency((excess / totalExcess) * remainingOwed);
             }
-            
+
             distributedAmount = roundCurrency(distributedAmount + amountOwedToPayer);
 
             if (amountOwedToPayer > 0.01) {
@@ -1756,7 +1712,7 @@ export const executeSettlement = async (
             where('status', '==', 'pending')
         )
     );
-    
+
     for (const obligationDoc of pendingObligationsSnap.docs) {
         const obligationData = obligationDoc.data();
         // Check if this obligation's expense is being settled
@@ -1820,7 +1776,7 @@ export const subscribeToSettlementPeriods = (
 ) => {
     return onSnapshot(
         query(
-            collection(db, 'rooms', roomId, 'periods'), 
+            collection(db, 'rooms', roomId, 'periods'),
             orderBy('executedAt', 'desc'),
             limit(50)  // L-03: Limit to 50 most recent periods
         ),
@@ -2045,14 +2001,14 @@ export const confirmSettlement = async (
         // Rate limiting: Check cooldown (use memberId for rate limiting key)
         const rateLimitRef = doc(db, 'rooms', roomId, 'rateLimits', `confirm_${creditorMemberId}_${debtorId}`);
         const rateLimitSnap = await transaction.get(rateLimitRef);
-        
+
         if (rateLimitSnap.exists()) {
             const lastConfirmAt = rateLimitSnap.data().lastConfirmAt?.toDate();
-            
+
             if (lastConfirmAt) {
                 const cooldownMs = APP_CONFIG.CONFIRMATION_COOLDOWN_SECONDS * 1000;
                 const timeSinceLastConfirm = Date.now() - lastConfirmAt.getTime();
-                
+
                 if (timeSinceLastConfirm < cooldownMs) {
                     const secondsRemaining = Math.ceil((cooldownMs - timeSinceLastConfirm) / 1000);
                     throw new Error(`Please wait ${secondsRemaining} second(s) before confirming again`);
@@ -2061,10 +2017,10 @@ export const confirmSettlement = async (
         }
 
         const now = Timestamp.now();
-        
+
         // Create a new document reference for the confirmation
         const confirmationRef = doc(collection(db, 'rooms', roomId, 'settlementConfirmations'));
-        
+
         // Write confirmation record
         // IMPORTANT: Use memberId (creditorMemberId) not userId for consistent lookup
         transaction.set(confirmationRef, {
@@ -2180,13 +2136,13 @@ export const calculateConfirmedAmounts = (
     confirmations: SettlementConfirmation[]
 ): Map<string, number> => {
     const confirmedMap = new Map<string, number>();
-    
+
     for (const confirmation of confirmations) {
         const key = `${confirmation.debtorId}_${confirmation.creditorId}`;
         const current = confirmedMap.get(key) || 0;
         confirmedMap.set(key, current + confirmation.amount);
     }
-    
+
     return confirmedMap;
 };
 

@@ -3,18 +3,15 @@ import React, { useState } from 'react';
 import { useApp } from '../store';
 import { Heading, SubHeading } from '../components/Typography';
 import { Button } from '../components/Button';
-import { Plus, Loader2, ShieldCheck, UserPlus, Clock, CheckCircle, XCircle, Mail, Phone, ArrowLeft, LogOut } from 'lucide-react';
+import { Plus, Loader2, ShieldCheck, UserPlus, Mail, ArrowLeft, LogOut } from 'lucide-react';
 import { signInWithGoogle, signInWithEmail, createAccountWithEmail } from '../services/auth';
 
 export const LoginScreen: React.FC = () => {
-  const { rooms, setCurrentScreen, setActiveRoom, user, isAuthLoading, addRoom, isLoading, requestToJoinRoom, signOut } = useApp();
+  const { rooms, setCurrentScreen, setActiveRoom, user, isAuthLoading, addRoom, isLoading, signOut } = useApp();
   const [showCreateRoom, setShowCreateRoom] = useState(false);
-  const [showJoinRoom, setShowJoinRoom] = useState(false);
   const [newRoomName, setNewRoomName] = useState('');
-  const [joinRoomId, setJoinRoomId] = useState('');
   const [isSigningInWithGoogle, setIsSigningInWithGoogle] = useState(false);
-  const [joinRequestStatus, setJoinRequestStatus] = useState<'idle' | 'pending' | 'sent'>('idle');
-  
+
   // Email login state
   const [showEmailLogin, setShowEmailLogin] = useState(false);
   const [isNewAccount, setIsNewAccount] = useState(false);
@@ -36,17 +33,6 @@ export const LoginScreen: React.FC = () => {
     setCurrentScreen('dashboard');
   };
 
-  const handleJoinRoom = async () => {
-    if (!joinRoomId.trim() || !user) return;
-    setJoinRequestStatus('pending');
-    try {
-      await requestToJoinRoom(joinRoomId.trim(), user.displayName || user.email || 'User');
-      setJoinRequestStatus('sent');
-    } catch (error) {
-      console.error('Failed to send join request:', error);
-      setJoinRequestStatus('idle');
-    }
-  };
 
   const handleGoogleSignIn = async () => {
     setIsSigningInWithGoogle(true);
@@ -64,10 +50,10 @@ export const LoginScreen: React.FC = () => {
       setEmailError('Please enter email and password');
       return;
     }
-    
+
     setEmailError('');
     setIsEmailLoading(true);
-    
+
     try {
       if (isNewAccount) {
         await createAccountWithEmail(email.trim(), password);
@@ -119,7 +105,7 @@ export const LoginScreen: React.FC = () => {
       return (
         <div className="flex flex-col h-full justify-between max-w-md mx-auto">
           <div className="mt-20 flex flex-col items-center text-center">
-            <button 
+            <button
               onClick={resetEmailForm}
               className="absolute left-6 top-12 p-2 bg-white/5 rounded-full border border-white/10"
             >
@@ -148,12 +134,12 @@ export const LoginScreen: React.FC = () => {
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full px-4 py-3 bg-[#141414] border border-white/10 rounded-xl text-white placeholder:text-neutral-600 focus:outline-none focus:border-[#D4AF37]/50"
               />
-              
+
               {emailError && (
                 <p className="text-red-500 text-xs text-center">{emailError}</p>
               )}
             </div>
-            
+
             <Button onClick={handleEmailSignIn} disabled={isEmailLoading} className="gap-2">
               {isEmailLoading ? (
                 <Loader2 size={20} className="animate-spin" />
@@ -164,8 +150,8 @@ export const LoginScreen: React.FC = () => {
                 </>
               )}
             </Button>
-            
-            <button 
+
+            <button
               onClick={() => setIsNewAccount(!isNewAccount)}
               className="w-full text-center text-sm text-neutral-500 hover:text-[#D4AF37] transition-colors"
             >
@@ -199,13 +185,13 @@ export const LoginScreen: React.FC = () => {
               </>
             )}
           </Button>
-          
+
           {/* Email Sign In */}
           <Button variant="secondary" onClick={() => setShowEmailLogin(true)} className="gap-2">
             <Mail size={18} />
             <span>Continue with Email</span>
           </Button>
-          
+
           <p className="text-center text-xs text-neutral-600 pt-4">
             Sign in to create or join expense rooms with your roommates.
           </p>
@@ -279,53 +265,13 @@ export const LoginScreen: React.FC = () => {
               </Button>
             </div>
           </div>
-        ) : showJoinRoom ? (
-          <div className="space-y-4 p-5 bg-[#141414] rounded-2xl border border-[#D4AF37]/30">
-            {joinRequestStatus === 'sent' ? (
-              <div className="text-center space-y-3">
-                <div className="w-12 h-12 rounded-full bg-green-500/10 flex items-center justify-center mx-auto">
-                  <CheckCircle size={24} className="text-green-500" />
-                </div>
-                <p className="text-sm text-white">Request Sent!</p>
-                <p className="text-xs text-neutral-500">
-                  The room owner will review your request. You'll get access once approved.
-                </p>
-                <Button variant="secondary" onClick={() => { setShowJoinRoom(false); setJoinRequestStatus('idle'); setJoinRoomId(''); }}>
-                  Done
-                </Button>
-              </div>
-            ) : (
-              <>
-                <p className="text-xs text-neutral-500 uppercase tracking-widest">Join Existing Room</p>
-                <input
-                  type="text"
-                  placeholder="Enter Room ID"
-                  className="w-full bg-transparent border-none text-white text-lg font-medium focus:ring-0 placeholder:text-neutral-700 p-0 font-mono"
-                  value={joinRoomId}
-                  onChange={(e) => setJoinRoomId(e.target.value)}
-                  autoFocus
-                />
-                <p className="text-[10px] text-neutral-600">
-                  Ask the room owner for the Room ID
-                </p>
-                <div className="flex gap-3">
-                  <Button onClick={handleJoinRoom} disabled={isLoading || !joinRoomId.trim() || joinRequestStatus === 'pending'}>
-                    {joinRequestStatus === 'pending' ? (
-                      <Loader2 size={16} className="animate-spin" />
-                    ) : (
-                      'Request to Join'
-                    )}
-                  </Button>
-                  <Button variant="secondary" onClick={() => { setShowJoinRoom(false); setJoinRoomId(''); }}>
-                    Cancel
-                  </Button>
-                </div>
-              </>
-            )}
-          </div>
         ) : (
           <div className="space-y-3">
-            <Button className="gap-2" onClick={() => setShowCreateRoom(true)}>
+            <Button className="gap-2" onClick={() => setCurrentScreen('join-room')}>
+              <UserPlus size={18} />
+              <span>Join a Room</span>
+            </Button>
+            <Button variant="secondary" className="gap-2" onClick={() => setShowCreateRoom(true)}>
               <Plus size={18} />
               <span>Create New Room</span>
             </Button>

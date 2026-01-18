@@ -4,7 +4,6 @@ import { useApp } from '../store';
 import { SubHeading, CurrencyText } from '../components/Typography';
 import { Link, Copy, CheckCircle, Loader2, Shield, Clock, UserCheck, UserX } from 'lucide-react';
 import { Button } from '../components/Button';
-import { createRoomInvite } from '../services/firestore';
 
 export const MembersScreen: React.FC = () => {
   const {
@@ -17,8 +16,7 @@ export const MembersScreen: React.FC = () => {
     rejectJoinRequest,
     isLoading
   } = useApp();
-  const [inviteLink, setInviteLink] = useState('');
-  const [isGenerating, setIsGenerating] = useState(false);
+  const [showRoomCode, setShowRoomCode] = useState(false);
   const [copied, setCopied] = useState(false);
   const [processingRequest, setProcessingRequest] = useState<string | null>(null);
 
@@ -28,27 +26,16 @@ export const MembersScreen: React.FC = () => {
     return memberStats.find(s => s.memberId === memberId)?.balance || 0;
   };
 
-  const handleGenerateInvite = async () => {
-    if (!activeRoom) return;
-
-    setIsGenerating(true);
-    try {
-      const invite = await createRoomInvite(activeRoom.id);
-      // Include roomId in URL for faster validation (no full room scan needed)
-      const url = `${window.location.origin}/?invite=${invite.id}&room=${activeRoom.id}`;
-      setInviteLink(url);
-    } catch (error: any) {
-      console.error('Failed to generate invite:', error);
-      alert(error.message || 'Failed to generate invite link');
-    } finally {
-      setIsGenerating(false);
-    }
+  const handleShowRoomCode = () => {
+    setShowRoomCode(true);
   };
 
-  const handleCopyInvite = () => {
-    navigator.clipboard.writeText(inviteLink);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopyRoomCode = () => {
+    if (activeRoom?.roomCode) {
+      navigator.clipboard.writeText(activeRoom.roomCode);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    }
   };
 
   return (
@@ -58,21 +45,20 @@ export const MembersScreen: React.FC = () => {
         {isOwner && (
           <button
             className="p-2 bg-white/5 rounded-lg border border-white/10 text-[#D4AF37] hover:bg-white/10 transition-colors"
-            onClick={handleGenerateInvite}
-            disabled={isGenerating}
+            onClick={handleShowRoomCode}
           >
-            {isGenerating ? <Loader2 size={16} className="animate-spin" /> : <Link size={16} />}
+            <Link size={16} />
           </button>
         )}
       </div>
 
-      {/* Invite Link Display */}
-      {inviteLink && (
+      {/* Room Code Display */}
+      {showRoomCode && activeRoom?.roomCode && (
         <div className="p-4 bg-[#141414] rounded-xl border border-[#D4AF37]/30 space-y-3 animate-in zoom-in-95 duration-200">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-medium text-white">Invite Link Generated</span>
+            <span className="text-sm font-medium text-white">Share Room Code</span>
             <button
-              onClick={handleCopyInvite}
+              onClick={handleCopyRoomCode}
               className="flex items-center gap-2 px-3 py-1.5 bg-[#D4AF37]/20 text-[#D4AF37] rounded-lg text-xs font-medium hover:bg-[#D4AF37]/30 transition-colors"
             >
               {copied ? (
@@ -88,11 +74,11 @@ export const MembersScreen: React.FC = () => {
               )}
             </button>
           </div>
-          <div className="p-3 bg-black/40 rounded-lg border border-white/5">
-            <p className="text-xs text-neutral-400 font-mono break-all">{inviteLink}</p>
+          <div className="p-4 bg-black/40 rounded-lg border border-white/5 text-center">
+            <p className="text-3xl font-bold tracking-wider text-[#D4AF37] font-mono">{activeRoom.roomCode}</p>
           </div>
           <p className="text-[10px] text-neutral-600">
-            Share this link with people you want to invite. Link expires in 7 days.
+            Share this code with people you want to invite. They can enter it on the Join Room screen.
           </p>
         </div>
       )}
@@ -156,8 +142,8 @@ export const MembersScreen: React.FC = () => {
                       }}
                       disabled={processingRequest === request.id || (!isOwner && hasVoted)}
                       className={`flex-1 flex items-center justify-center gap-2 px-4 py-2 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${hasVoted && !isOwner
-                          ? 'bg-neutral-800 text-neutral-400'
-                          : 'bg-green-500/20 text-green-400 hover:bg-green-500/30'
+                        ? 'bg-neutral-800 text-neutral-400'
+                        : 'bg-green-500/20 text-green-400 hover:bg-green-500/30'
                         }`}
                     >
                       {processingRequest === request.id ? (
@@ -237,19 +223,18 @@ export const MembersScreen: React.FC = () => {
         )}
       </div>
 
-      {/* Invite CTA (only for owners) */}
-      {isOwner && !inviteLink && (
+      {/* Room Code CTA (only for owners) */}
+      {isOwner && !showRoomCode && (
         <button
           className="w-full p-6 border border-dashed border-white/10 rounded-xl flex flex-col items-center justify-center text-center gap-3 hover:border-[#D4AF37]/30 transition-colors"
-          onClick={handleGenerateInvite}
-          disabled={isGenerating}
+          onClick={handleShowRoomCode}
         >
           <div className="w-12 h-12 rounded-full bg-white/5 flex items-center justify-center border border-white/5">
-            {isGenerating ? <Loader2 size={20} className="animate-spin text-neutral-500" /> : <Link size={20} className="text-neutral-500" />}
+            <Link size={20} className="text-neutral-500" />
           </div>
           <div>
-            <p className="text-sm font-medium text-neutral-400">Generate Invite Link</p>
-            <p className="text-xs text-neutral-600 mt-1">Invite-only member addition</p>
+            <p className="text-sm font-medium text-neutral-400">Show Room Code</p>
+            <p className="text-xs text-neutral-600 mt-1">Share code to invite members</p>
           </div>
         </button>
       )}
