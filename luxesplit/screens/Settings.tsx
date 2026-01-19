@@ -54,8 +54,15 @@ export const SettingsScreen: React.FC = () => {
     }
   };
 
-  // Get other active room members for ownership transfer
-  const otherRoomMembers = activeMembers.filter(m => m.id !== user?.uid);
+  // Issue #2 Fix: Use allRoomMembers with userId instead of activeMembers with memberId
+  // allRoomMembers has userId (Firebase Auth UID) which is what transferOwnership expects
+  // Filter out current user and frozen members, and ensure uniqueness by userId
+  const otherRoomMembers = allRoomMembers
+    .filter(rm => rm.userId !== user?.uid && rm.role !== 'FROZEN')
+    // Ensure uniqueness by userId (in case of duplicate subscriptions)
+    .filter((member, index, self) => 
+      index === self.findIndex(m => m.userId === member.userId)
+    );
 
   const handleTransferOwnership = async () => {
     if (!selectedNewOwner) return;
@@ -310,21 +317,30 @@ export const SettingsScreen: React.FC = () => {
             </div>
 
             <div className="space-y-2 max-h-48 overflow-y-auto">
-              {otherRoomMembers.map((member) => (
-                <button
-                  key={member.id}
-                  onClick={() => setSelectedNewOwner(member.id)}
-                  className={`w-full p-4 rounded-xl flex items-center justify-between transition-all ${selectedNewOwner === member.id
-                    ? 'bg-[#D4AF37]/20 border-[#D4AF37]/50 border'
-                    : 'bg-white/5 border border-white/5 hover:border-white/20'
+              {/* Issue #2 Fix: Use userId for key and selection since transferOwnership expects userId */}
+              {otherRoomMembers.map((member) => {
+                const isSelected = selectedNewOwner === member.userId;
+                return (
+                  <button
+                    key={member.userId}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setSelectedNewOwner(member.userId);
+                    }}
+                    className={`w-full p-4 rounded-xl flex items-center justify-between transition-all ${
+                      isSelected
+                        ? 'bg-[#D4AF37]/20 border-[#D4AF37]/50 border'
+                        : 'bg-white/5 border border-white/5 hover:border-white/20'
                     }`}
-                >
-                  <span className="text-white font-medium">{member.name}</span>
-                  {selectedNewOwner === member.id && (
-                    <Check size={18} className="text-[#D4AF37]" />
-                  )}
-                </button>
-              ))}
+                  >
+                    <span className="text-white font-medium">{member.name}</span>
+                    {isSelected && (
+                      <Check size={18} className="text-[#D4AF37]" />
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
             {transferError && (

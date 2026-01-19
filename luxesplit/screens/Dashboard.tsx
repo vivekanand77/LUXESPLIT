@@ -6,12 +6,15 @@ import { BarChart, Bar, XAxis, YAxis, ResponsiveContainer, Cell, Legend, Tooltip
 import { ChevronRight } from 'lucide-react';
 
 export const DashboardScreen: React.FC = () => {
-  const { members, expenses, memberStats, setCurrentScreen } = useApp();
+  const { members, expenses, memberStats, setCurrentScreen, currentRoomMember } = useApp();
 
   const totalExpense = expenses.reduce((acc, curr) => acc + curr.totalAmount, 0);
 
-  // Find current user's balance (using first member as placeholder - in real app would use auth)
-  const currentUserStats = memberStats[0];
+  // Find current user's balance using their memberId from currentRoomMember
+  // Issue #1 Fix: Use currentRoomMember.memberId to find correct stats, not memberStats[0]
+  const currentUserStats = currentRoomMember
+    ? memberStats.find(stats => stats.memberId === currentRoomMember.memberId)
+    : null;
   const userBalance = currentUserStats?.balance || 0;
 
   // Chart data showing expense vs spends for each member

@@ -1,5 +1,5 @@
 
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../store';
 import { SubHeading } from '../components/Typography';
 import { Button } from '../components/Button';
@@ -8,14 +8,23 @@ import { parseSmartExpense } from '../services/smartEntry';
 import { Payment } from '../types';
 
 export const AddExpenseScreen: React.FC = () => {
-  const { activeMembers: members, setCurrentScreen, addExpense, activeRoom, isLoading, showToast } = useApp();
+  const { activeMembers: members, setCurrentScreen, addExpense, activeRoom, showToast } = useApp();
   const [amount, setAmount] = useState<string>('');
   const [description, setDescription] = useState('');
   const [payments, setPayments] = useState<Payment[]>([]);
-  const [beneficiaries, setBeneficiaries] = useState<string[]>(members.map(m => m.id));
+  const [beneficiaries, setBeneficiaries] = useState<string[]>([]);
   const [isSmartMode, setIsSmartMode] = useState(false);
   const [smartInput, setSmartInput] = useState('');
   const [isProcessing, setIsProcessing] = useState(false);
+
+  // Issue #3 Fix: Sync beneficiaries when members load or change
+  // Initialize empty and update when members become available
+  useEffect(() => {
+    if (members.length > 0 && beneficiaries.length === 0) {
+      // Only auto-populate if beneficiaries haven't been manually set
+      setBeneficiaries(members.map(m => m.id));
+    }
+  }, [members]);
 
   // Date state - defaults to today
   const [expenseDate, setExpenseDate] = useState<string>(new Date().toISOString().split('T')[0]);
@@ -52,6 +61,8 @@ export const AddExpenseScreen: React.FC = () => {
 
   const [smartError, setSmartError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  // Issue #5 Fix: Local submitting state to prevent double-taps
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const handleSmartEntry = async () => {
     if (!smartInput) return;
@@ -102,10 +113,13 @@ export const AddExpenseScreen: React.FC = () => {
   };
 
   const handleSubmit = async () => {
-    if (!isValid || !activeRoom) return;
+    // Issue #5 Fix: Prevent double-submission
+    if (!isValid || !activeRoom || isSubmitting) return;
     setSubmitError(null);
+    setIsSubmitting(true);
 
-    const result = await addExpense({
+    try {
+      const result = await addExpense({
       roomId: activeRoom.id,
       itemName: description,
       totalAmount: targetAmount,
@@ -114,11 +128,14 @@ export const AddExpenseScreen: React.FC = () => {
       beneficiaries
     });
 
-    if (result.success) {
-      showToast('Expense authorized successfully!', 'success');
-      setCurrentScreen('dashboard');
-    } else {
-      setSubmitError(result.error || 'Failed to add expense');
+      if (result.success) {
+        showToast('Expense authorized successfully!', 'success');
+        setCurrentScreen('dashboard');
+      } else {
+        setSubmitError(result.error || 'Failed to add expense');
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -352,12 +369,48 @@ export const AddExpenseScreen: React.FC = () => {
             </div>
           )}
 
+          {/* Validation Feedback */}
+          {!isValid && (
+            <div className="space-y-2 mb-4">
+              {description.length === 0 && (
+                <p className="text-xs text-orange-500 flex items-center gap-1.5">
+                  <AlertCircle size={12} />
+                  <span>Please enter a specific purpose (e.g. "Dinner", "Groceries")</span>
+                </p>
+              )}
+              {targetAmount === 0 && (
+                <p className="text-xs text-orange-500 flex items-center gap-1.5">
+                  <AlertCircle size={12} />
+                  <span>Please enter a total amount greater than 0</span>
+                </p>
+              )}
+              {payments.length === 0 && (
+                <p className="text-xs text-orange-500 flex items-center gap-1.5">
+                  <AlertCircle size={12} />
+                  <span>Select who paid for this expense</span>
+                </p>
+              )}
+              {beneficiaries.length === 0 && (
+                <p className="text-xs text-orange-500 flex items-center gap-1.5">
+                  <AlertCircle size={12} />
+                  <span>Select who this expense is for (beneficiaries)</span>
+                </p>
+              )}
+              {!isBalanced && targetAmount > 0 && (
+                <p className="text-xs text-orange-500 flex items-center gap-1.5">
+                  <AlertCircle size={12} />
+                  <span>Split mismatch: Paid ₹{totalPaid} vs Total ₹{targetAmount}</span>
+                </p>
+              )}
+            </div>
+          )}
+
           <Button
-            disabled={!isValid || isLoading}
-            className={(!isValid || isLoading) ? 'opacity-30 cursor-not-allowed grayscale' : 'gold-glow'}
+            disabled={!isValid || isSubmitting}
+            className={(!isValid || isSubmitting) ? 'opacity-30 cursor-not-allowed grayscale' : 'gold-glow'}
             onClick={handleSubmit}
           >
-            {isLoading ? <Loader2 size={20} className="animate-spin" /> : 'Authorize Entry'}
+            {isSubmitting ? <Loader2 size={20} className="animate-spin" /> : 'Authorize Entry'}
           </Button>
         </>
       )}

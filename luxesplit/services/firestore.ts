@@ -388,6 +388,72 @@ export const subscribeToRooms = (callback: (rooms: Room[]) => void) => {
 };
 
 /**
+ * Subscribe to user's room membership via the userRooms collection.
+ * This is the CANONICAL source of truth for "which room is this user in".
+ * Much simpler and more reliable than collectionGroup queries.
+ */
+export const subscribeToUserRoom = (
+    userId: string,
+    callback: (room: Room | null) => void
+) => {
+    if (!userId) {
+        callback(null);
+        return () => { };
+    }
+
+    return onSnapshot(
+        doc(db, 'userRooms', userId),
+        async (docSnap) => {
+            if (!docSnap.exists()) {
+                console.log('[DEBUG] subscribeToUserRoom: No userRoom doc for user:', userId);
+                callback(null);
+                return;
+            }
+
+            const data = docSnap.data();
+            console.log('[DEBUG] subscribeToUserRoom: Found userRoom:', data.roomId, data.roomName);
+            
+            // If not active, treat as no room
+            if (!data.isActive) {
+                callback(null);
+                return;
+            }
+
+            // Fetch the full room data
+            try {
+                const roomDoc = await getDoc(doc(db, 'rooms', data.roomId));
+                if (!roomDoc.exists()) {
+                    console.log('[DEBUG] subscribeToUserRoom: Room does not exist:', data.roomId);
+                    callback(null);
+                    return;
+                }
+
+                const roomData = roomDoc.data();
+                callback({
+                    id: roomDoc.id,
+                    name: roomData.name,
+                    roomCode: roomData.roomCode || 'LEGACY',
+                    memberCount: roomData.memberCount || 0,
+                    isActive: roomData.isActive ?? true,
+                    createdAt: roomData.createdAt?.toDate(),
+                    ownerId: roomData.ownerId,
+                    ownerVerified: roomData.ownerVerified,
+                    requireApproval: roomData.requireApproval,
+                    approvalQuorum: roomData.approvalQuorum
+                });
+            } catch (error) {
+                console.error('[DEBUG] subscribeToUserRoom: Error fetching room:', error);
+                callback(null);
+            }
+        },
+        (error) => {
+            console.error('Error in userRoom subscription:', error);
+            callback(null);
+        }
+    );
+};
+
+/**
  * Subscribe to rooms where user is a MEMBER (not owner).
  * This is critical for detecting when a user's join request has been approved or if they left.
  * Uses collectionGroup query for reactive membership tracking across all rooms.
@@ -412,8 +478,11 @@ export const subscribeToMemberRooms = (
             where('role', 'in', validRoles)
         ),
         async (snapshot) => {
+            console.log('[DEBUG] subscribeToMemberRooms snapshot:', snapshot.docs.length, 'docs for user:', userId);
+            
             const roomPromises = snapshot.docs.map(async (memberDoc) => {
                 const data = memberDoc.data();
+                console.log('[DEBUG] Processing roomMember doc:', memberDoc.id, 'role:', data.role, 'userId:', data.userId);
 
                 // Filter out FROZEN (left) members in code for maximum reliability
                 if (data.role === 'FROZEN') return null;
@@ -423,13 +492,20 @@ export const subscribeToMemberRooms = (
 
                 try {
                     const roomDoc = await getDoc(roomRef);
-                    if (!roomDoc.exists()) return null;
+                    if (!roomDoc.exists()) {
+                        console.log('[DEBUG] Room doc does not exist:', roomRef.id);
+                        return null;
+                    }
 
                     const roomData = roomDoc.data();
 
                     // Don't include rooms the user owns here (handled by subscribeToRooms)
-                    if (roomData.ownerId === userId) return null;
+                    if (roomData.ownerId === userId) {
+                        console.log('[DEBUG] Skipping owned room:', roomRef.id);
+                        return null;
+                    }
 
+                    console.log('[DEBUG] Including room:', roomRef.id, roomData.name);
                     return {
                         id: roomRef.id,
                         name: roomData.name,
@@ -835,6 +911,19 @@ export const approveJoinRequest = async (roomId: string, requestId: string): Pro
         transaction.update(roomRef, {
             memberCount: increment(1)
         });
+
+        // 4. CRITICAL FIX: Write to userRooms collection for direct querying
+        // This creates the canonical source of truth for "which room is this user in"
+        // The landing page can query this directly without collectionGroup
+        const userRoomRef = doc(db, 'userRooms', userId);
+        transaction.set(userRoomRef, {
+            userId: userId,
+            roomId: roomId,
+            roomName: roomData.name,
+            role,
+            joinedAt: Timestamp.now(),
+            isActive: true
+        }, { merge: false }); // Explicitly overwrite to ensure clean state for re-joining members
     });
 };
 
@@ -1032,6 +1121,13 @@ export const approveLeaveRequest = async (roomId: string, requestId: string): Pr
     const roomRef = doc(db, 'rooms', roomId);
     batch.update(roomRef, {
         memberCount: increment(-1)
+    });
+
+    // 4. Clear userRooms document (canonical membership record)
+    const userRoomRef = doc(db, 'userRooms', requestData.userId);
+    batch.update(userRoomRef, {
+        isActive: false,
+        leftAt: Timestamp.now()
     });
 
     await batch.commit();
@@ -1321,16 +1417,34 @@ export const addExpense = async (expense: Omit<Expense, 'id'>): Promise<Expense>
     const membersSnapshot = await getDocs(collection(db, 'rooms', expense.roomId, 'members'));
     const validMemberIds = new Set(membersSnapshot.docs.map(doc => doc.id));
 
+    // Issue #4 Enhancement: Also check roomMembers for FROZEN status
+    // FROZEN members cannot be beneficiaries or payers of new expenses
+    const roomMembersSnapshot = await getDocs(collection(db, 'rooms', expense.roomId, 'roomMembers'));
+    const frozenMemberIds = new Set(
+        roomMembersSnapshot.docs
+            .filter(doc => doc.data().role === 'FROZEN')
+            .map(doc => doc.data().memberId)
+    );
+    const activeMemberIds = new Set(
+        [...validMemberIds].filter(id => !frozenMemberIds.has(id))
+    );
+
     for (const beneficiaryId of expense.beneficiaries) {
         if (!validMemberIds.has(beneficiaryId)) {
             throw new Error('Invalid beneficiary: not a member of this room');
         }
+        if (frozenMemberIds.has(beneficiaryId)) {
+            throw new Error('Cannot add expense for a member who has left the room');
+        }
     }
 
-    // Also validate payers are valid members
+    // Also validate payers are valid active members
     for (const payment of expense.payments) {
         if (!validMemberIds.has(payment.memberId)) {
             throw new Error('Invalid payer: not a member of this room');
+        }
+        if (frozenMemberIds.has(payment.memberId)) {
+            throw new Error('Cannot record payment from a member who has left the room');
         }
     }
 

@@ -331,6 +331,21 @@ service cloud.firestore {
       return path[1]; // /rooms/{roomId}/obligations
     }
 
+    // User Room Membership (canonical source of truth for "which room is this user in")
+    // This is the PRIMARY way to determine room membership for the landing page
+    match /userRooms/{userId} {
+      // Users can read their own room membership
+      allow read: if isAuthenticated() && userId == request.auth.uid;
+      
+      // Only room owners can write (during approval) - handled via admin/transaction
+      // Or the user themselves can clear it (when leaving)
+      allow write: if isAuthenticated() && (
+        userId == request.auth.uid ||
+        // Allow verified users to write (room owners during approval transaction)
+        isVerified()
+      );
+    }
+
     // Global User Rate Limits (for cross-room rate limiting)
     match /userRateLimits/{userId} {
       // Users can only read/write their own rate limits

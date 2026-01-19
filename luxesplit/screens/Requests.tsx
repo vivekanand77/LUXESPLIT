@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { useApp } from '../store';
-import { Heading, SubHeading } from '../components/Typography';
-import { UserPlus, Loader2, Shield, Clock, UserCheck, UserX, ArrowLeft, DoorOpen } from 'lucide-react';
+import { Heading, SubHeading, CurrencyText } from '../components/Typography';
+import { UserPlus, Loader2, Shield, Clock, UserCheck, UserX, ArrowLeft, DoorOpen, Bell, AlertTriangle } from 'lucide-react';
 
 export const RequestsScreen: React.FC = () => {
     const {
         pendingJoinRequests,
         pendingLeaveRequests,
+        reminders,
         approveJoinRequest,
         rejectJoinRequest,
         approveLeaveRequest,
@@ -262,6 +263,63 @@ export const RequestsScreen: React.FC = () => {
                                         </>
                                     )}
                                 </button>
+                            </div>
+                        </div>
+                    ))}
+                </section>
+            )}
+
+            {/* Payment Reminders Section */}
+            {reminders.length > 0 && (
+                <section className="space-y-4">
+                    <SubHeading>Payment Reminders</SubHeading>
+                    <p className="text-xs text-neutral-500">
+                        {reminders.length} {reminders.length === 1 ? 'reminder' : 'reminders'} for pending payments
+                    </p>
+
+                    {reminders.map((reminder) => (
+                        <div
+                            key={reminder.id}
+                            className="p-5 glass rounded-2xl border border-[#D4AF37]/20 space-y-4 animate-scale"
+                        >
+                            <div className="flex items-center gap-4">
+                                <div className="w-12 h-12 rounded-full bg-[#D4AF37]/10 border border-[#D4AF37]/20 flex items-center justify-center">
+                                    <Bell size={20} className="text-[#D4AF37]" />
+                                </div>
+                                <div className="flex-1">
+                                    <p className="text-white font-medium">{reminder.fromUserName}</p>
+                                    <p className="text-xs text-neutral-500 mt-0.5">sent you a payment reminder</p>
+                                </div>
+                            </div>
+
+                            <div className="p-4 bg-[#D4AF37]/5 rounded-lg border border-[#D4AF37]/10">
+                                <div className="flex items-center gap-2 mb-2">
+                                    <AlertTriangle size={14} className="text-[#D4AF37]" />
+                                    <p className="text-xs text-[#D4AF37] uppercase tracking-widest font-bold">Amount Due</p>
+                                </div>
+                                <CurrencyText value={reminder.totalAmount} className="text-2xl font-bold text-white" />
+                                <p className="text-xs text-neutral-400 mt-2">
+                                    Please pay this amount to <span className="text-white font-medium">{reminder.fromUserName}</span> as soon as possible.
+                                </p>
+                            </div>
+
+                            {reminder.message && (
+                                <div className="p-3 bg-black/40 rounded-lg border border-white/5">
+                                    <p className="text-[10px] text-neutral-600 uppercase tracking-widest mb-1">Message</p>
+                                    <p className="text-xs text-neutral-400">{reminder.message}</p>
+                                </div>
+                            )}
+
+                            <div className="flex items-center gap-2 text-xs text-neutral-600">
+                                <Clock size={12} />
+                                <span>
+                                    {reminder.sentAt && new Date(reminder.sentAt).toLocaleDateString('en-US', {
+                                        month: 'short',
+                                        day: 'numeric',
+                                        hour: '2-digit',
+                                        minute: '2-digit'
+                                    })}
+                                </span>
                             </div>
                         </div>
                     ))}

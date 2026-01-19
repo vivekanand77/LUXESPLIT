@@ -16,6 +16,7 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   subscribeToRooms,
   subscribeToMemberRooms,
+  subscribeToUserRoom,
   subscribeToMembers,
   subscribeToExpenses,
   createRoom as createRoomInFirestore,
@@ -203,21 +204,61 @@ export const AppProvider: React.FC<{ children: ReactNode }> = ({ children }) => 
       }
     });
 
-    // Subscribe to member rooms (reactive via collectionGroup)
-    const unsubscribeMember = subscribeToMemberRooms(user.uid, (memberRooms) => {
-      setRooms(prev => {
-        const owned = prev.filter(p => p.ownerId === user.uid);
-        return [...owned, ...memberRooms];
-      });
+    // PRIMARY: Subscribe to user's room via userRooms collection (canonical source of truth)
+    // This is a direct document subscription - no collectionGroup, no complex queries
+    const unsubscribeUserRoom = subscribeToUserRoom(user.uid, (userRoom) => {
+      console.log('[DEBUG] User room subscription fired:', userRoom?.name || 'null');
+      
+      if (userRoom) {
+        // User has a room membership
+        setRooms(prev => {
+          const owned = prev.filter(p => p.ownerId === user.uid);
+          // Only add if not already owned (avoid duplicates)
+          if (owned.find(r => r.id === userRoom.id)) {
+            return owned;
+          }
+          return [...owned, userRoom];
+        });
 
-      // Auto-select if nothing active
+        // Auto-select and navigate to dashboard
+        setActiveRoom(prev => {
+          if (!prev) {
+            console.log('[DEBUG] Auto-selecting user room:', userRoom.name);
+            setCurrentScreen('dashboard');
+            return userRoom;
+          }
+          return prev;
+        });
+      }
+    });
+
+    // FALLBACK: Also keep the collectionGroup subscription for legacy/backup
+    const unsubscribeMember = subscribeToMemberRooms(user.uid, (memberRooms) => {
+      console.log('[DEBUG] Member rooms (collectionGroup) subscription fired:', memberRooms.length, 'rooms');
+      
+      // Only use this if userRoom subscription hasn't provided data
       if (memberRooms.length > 0) {
-        setActiveRoom(prev => prev || memberRooms[0]);
+        setRooms(prev => {
+          const owned = prev.filter(p => p.ownerId === user.uid);
+          // Merge, avoiding duplicates
+          const newRooms = memberRooms.filter(mr => !owned.find(o => o.id === mr.id));
+          return [...owned, ...newRooms];
+        });
+
+        setActiveRoom(prev => {
+          if (!prev) {
+            console.log('[DEBUG] Auto-selecting from collectionGroup:', memberRooms[0].name);
+            setCurrentScreen('dashboard');
+            return memberRooms[0];
+          }
+          return prev;
+        });
       }
     });
 
     return () => {
       unsubscribeOwned();
+      unsubscribeUserRoom();
       unsubscribeMember();
     };
   }, [user]);

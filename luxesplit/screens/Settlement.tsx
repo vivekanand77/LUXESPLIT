@@ -20,7 +20,9 @@ export const SettlementScreen: React.FC = () => {
     currentRoomMember,
     user,
     activeRoom,
-    confirmations // Use global confirmations
+    confirmations, // Use global confirmations
+    allRoomMembers,
+    showToast
   } = useApp();
   const [showConfirm, setShowConfirm] = useState(false);
   const [expandedSettlement, setExpandedSettlement] = useState<number | null>(null);
@@ -113,19 +115,30 @@ export const SettlementScreen: React.FC = () => {
     const key = `${settlement.fromId}-${settlement.toId}`;
     if (reminderSent[key]) return;
 
+    // Look up the debtor's userId from their memberId
+    // settlement.fromId is the memberId of the debtor (person who owes money)
+    const debtorRoomMember = allRoomMembers.find(rm => rm.memberId === settlement.fromId);
+    if (!debtorRoomMember) {
+      showToast('Could not find member to send reminder to', 'error');
+      return;
+    }
+
     const obligationIds = settlement.obligations?.map(o => o.id) || [];
     const result = await sendReminder(
-      settlement.fromId,
+      debtorRoomMember.userId, // Use userId instead of memberId
       settlement.from,
       obligationIds,
       settlement.amount
     );
 
     if (result.success) {
+      showToast(`Reminder sent to ${settlement.from}`, 'success');
       setReminderSent(prev => ({ ...prev, [key]: true }));
       setTimeout(() => {
         setReminderSent(prev => ({ ...prev, [key]: false }));
       }, 5000);
+    } else {
+      showToast(result.error || 'Failed to send reminder', 'error');
     }
   };
 
