@@ -9,6 +9,7 @@ import { DashboardScreen } from './screens/Dashboard';
 import { SettlementScreen } from './screens/Settlement';
 import { MemberProfileScreen } from './screens/MemberProfile';
 import { SettingsScreen } from './screens/Settings';
+import { ExpenseHistoryScreen } from './screens/ExpenseHistory';
 import { JoinRoomByCodeScreen } from './screens/JoinRoomByCode';
 import { RequestsScreen } from './screens/Requests';
 import { ErrorBoundary, ScreenErrorBoundary } from './components/ErrorBoundary';
@@ -22,6 +23,7 @@ const ScreenRenderer: React.FC = () => {
       case 'members': return 'Resident Management';
       case 'add-expense': return 'Authorization';
       case 'dashboard': return activeRoom?.name || 'Status';
+      case 'expenses': return 'Expense History';
       case 'settlement': return 'Financial Clearance';
       case 'settings': return 'Settings';
       case 'member-profile': {
@@ -44,6 +46,7 @@ const ScreenRenderer: React.FC = () => {
       case 'members': return <MembersScreen />;
       case 'add-expense': return <AddExpenseScreen />;
       case 'dashboard': return <DashboardScreen />;
+      case 'expenses': return <ExpenseHistoryScreen />;
       case 'settlement': return <SettlementScreen />;
       case 'settings': return <SettingsScreen />;
       case 'join-room': return <JoinRoomByCodeScreen />;

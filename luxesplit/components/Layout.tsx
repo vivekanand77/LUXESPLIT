@@ -1,7 +1,7 @@
 
 import React from 'react';
 import { useApp } from '../store';
-import { Users, Plus, LayoutDashboard, Receipt, LogOut, Settings, Bell } from 'lucide-react';
+import { Users, Plus, LayoutDashboard, Receipt, LogOut, Settings, Bell, Wallet } from 'lucide-react';
 import { JoinRequestsPanel } from './JoinRequestsPanel';
 import { ToastContainer } from './Toast';
 
@@ -10,9 +10,10 @@ export const MobileLayout: React.FC<{ children: React.ReactNode; title?: string 
 
   const navItems = [
     { id: 'members', icon: Users, label: 'Members' },
+    { id: 'expenses', icon: Receipt, label: 'Expenses' },
     { id: 'add-expense', icon: Plus, label: 'Add' },
     { id: 'dashboard', icon: LayoutDashboard, label: 'Status' },
-    { id: 'settlement', icon: Receipt, label: 'Settle' },
+    { id: 'settlement', icon: Wallet, label: 'Settle' },
   ];
 
   if (currentScreen === 'login') {

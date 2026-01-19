@@ -352,7 +352,7 @@ export const APP_CONFIG = {
   VERIFIED_MAX_EXPENSE_AMOUNT: 10000000,  // Max expense amount for verified users (₹1 crore)
 } as const;
 
-export type Screen = 'login' | 'members' | 'add-expense' | 'dashboard' | 'settlement' | 'member-profile' | 'settings' | 'join-room' | 'requests';
+export type Screen = 'login' | 'members' | 'add-expense' | 'dashboard' | 'settlement' | 'member-profile' | 'settings' | 'join-room' | 'requests' | 'expenses';
 
 // ============ TOAST NOTIFICATION TYPES ============
 
